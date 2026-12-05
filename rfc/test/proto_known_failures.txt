@@ -14,3 +14,5 @@ sap_rfc_invoke_qrfc.test
 # erpl#259: erpl-proto's shim stubs every bgRFC client entry point (RfcGetUnitID,
 # RfcCreateUnit, ...: "not implemented"). Closed by the proto bgRFC work in the same issue.
 sap_rfc_invoke_bgrfc.test
+# erpl#259: its tRFC half passes on proto; the bgRFC half needs the proto bgRFC work.
+sap_rfc_invoke_units.test

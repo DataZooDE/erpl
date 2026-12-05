@@ -12,4 +12,7 @@ TableFunction CreateRfcUnitConfirmFunction();
 // committed, rolled_back, confirmed).
 TableFunction CreateRfcUnitStateFunction();
 
+// sap_rfc_invoke_units(TABLE, function_name, unit := ...): one transactional unit per row.
+TableFunction CreateRfcInvokeUnitsFunction();
+
 } // namespace duckdb

@@ -531,6 +531,18 @@ namespace duckdb {
         }
 
         {
+            CreateTableFunctionInfo info(CreateRfcInvokeUnitsFunction());
+            FunctionDescription desc;
+            desc.description = "Send one transactional unit (unit := 'trfc' | 'qrfc' | 'bgrfc') per input row. Columns named after the function's parameters are its arguments; tid and queue columns set the unit per row, for a resend; every other column passes through ahead of tid, unit_type, queue and status. The bulk form of sap_rfc_invoke(..., unit := ...), whose arguments must be constants.";
+            desc.examples    = {"SELECT * FROM sap_rfc_invoke_units((SELECT job_id, [{'LINE': text}] AS TCPICDAT FROM jobs), 'STFC_WRITE_TO_TCPIC', unit := 'bgrfc')"};
+            desc.categories  = {"sap"};
+            desc.parameter_names = {"rows", "function_name"};
+            info.descriptions.push_back(std::move(desc));
+            duckdb_compat::NameFunctionsFromDescriptions(info);
+            loader.RegisterFunction(std::move(info));
+        }
+
+        {
             CreateTableFunctionInfo info(CreateRfcUnitStateFunction());
             FunctionDescription desc;
             desc.description = "The state SAP reports for bgRFC units sent with sap_rfc_invoke(..., unit := 'bgrfc'): not_found, in_process, committed, rolled_back or confirmed. Takes a table with the columns tid and unit_type (and queue for type Q). Classic tRFC/qRFC units have no queryable state.";
