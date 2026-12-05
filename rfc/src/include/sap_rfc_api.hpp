@@ -47,8 +47,15 @@ inline size_t strlenU16(const SAP_UTF16 *s) {
 #define ERPL_RFC_API_ENTRY_POINTS(X) \
 	X(RfcAppendNewRow) \
 	X(RfcCloseConnection) \
+	X(RfcConfirmTransaction) \
+	X(RfcConfirmTransactionID) \
+	X(RfcConfirmUnit) \
 	X(RfcCreateFunction) \
+	X(RfcCreateTransaction) \
+	X(RfcCreateUnit) \
 	X(RfcDestroyFunction) \
+	X(RfcDestroyTransaction) \
+	X(RfcDestroyUnit) \
 	X(RfcGetBytes) \
 	X(RfcGetChars) \
 	X(RfcGetConnectionAttributes) \
@@ -73,10 +80,15 @@ inline size_t strlenU16(const SAP_UTF16 *s) {
 	X(RfcGetStructure) \
 	X(RfcGetTable) \
 	X(RfcGetTime) \
+	X(RfcGetTransactionID) \
 	X(RfcGetTypeAsString) \
 	X(RfcGetTypeName) \
+	X(RfcGetUnitID) \
+	X(RfcGetUnitState) \
 	X(RfcGetXString) \
 	X(RfcInvoke) \
+	X(RfcInvokeInTransaction) \
+	X(RfcInvokeInUnit) \
 	X(RfcMoveTo) \
 	X(RfcOpenConnection) \
 	X(RfcPing) \
@@ -99,6 +111,8 @@ inline size_t strlenU16(const SAP_UTF16 *s) {
 	X(RfcSetTraceDir) \
 	X(RfcSetTraceLevel) \
 	X(RfcSetXString) \
+	X(RfcSubmitTransaction) \
+	X(RfcSubmitUnit) \
 	X(RfcUTF8ToSAPUC)
 
 // The resolved entry points. Signatures come from sapnwrfc.h, never from transcription.
@@ -153,8 +167,15 @@ const string &GetRfcBackendDescription();
 // the declared type, so overload resolution and implicit conversions behave as before.
 #define RfcAppendNewRow (::duckdb::GetRfcApi().RfcAppendNewRow)
 #define RfcCloseConnection (::duckdb::GetRfcApi().RfcCloseConnection)
+#define RfcConfirmTransaction (::duckdb::GetRfcApi().RfcConfirmTransaction)
+#define RfcConfirmTransactionID (::duckdb::GetRfcApi().RfcConfirmTransactionID)
+#define RfcConfirmUnit (::duckdb::GetRfcApi().RfcConfirmUnit)
 #define RfcCreateFunction (::duckdb::GetRfcApi().RfcCreateFunction)
+#define RfcCreateTransaction (::duckdb::GetRfcApi().RfcCreateTransaction)
+#define RfcCreateUnit (::duckdb::GetRfcApi().RfcCreateUnit)
 #define RfcDestroyFunction (::duckdb::GetRfcApi().RfcDestroyFunction)
+#define RfcDestroyTransaction (::duckdb::GetRfcApi().RfcDestroyTransaction)
+#define RfcDestroyUnit (::duckdb::GetRfcApi().RfcDestroyUnit)
 #define RfcGetBytes (::duckdb::GetRfcApi().RfcGetBytes)
 #define RfcGetChars (::duckdb::GetRfcApi().RfcGetChars)
 #define RfcGetConnectionAttributes (::duckdb::GetRfcApi().RfcGetConnectionAttributes)
@@ -179,10 +200,15 @@ const string &GetRfcBackendDescription();
 #define RfcGetStructure (::duckdb::GetRfcApi().RfcGetStructure)
 #define RfcGetTable (::duckdb::GetRfcApi().RfcGetTable)
 #define RfcGetTime (::duckdb::GetRfcApi().RfcGetTime)
+#define RfcGetTransactionID (::duckdb::GetRfcApi().RfcGetTransactionID)
 #define RfcGetTypeAsString (::duckdb::GetRfcApi().RfcGetTypeAsString)
 #define RfcGetTypeName (::duckdb::GetRfcApi().RfcGetTypeName)
+#define RfcGetUnitID (::duckdb::GetRfcApi().RfcGetUnitID)
+#define RfcGetUnitState (::duckdb::GetRfcApi().RfcGetUnitState)
 #define RfcGetXString (::duckdb::GetRfcApi().RfcGetXString)
 #define RfcInvoke (::duckdb::GetRfcApi().RfcInvoke)
+#define RfcInvokeInTransaction (::duckdb::GetRfcApi().RfcInvokeInTransaction)
+#define RfcInvokeInUnit (::duckdb::GetRfcApi().RfcInvokeInUnit)
 #define RfcMoveTo (::duckdb::GetRfcApi().RfcMoveTo)
 #define RfcOpenConnection (::duckdb::GetRfcApi().RfcOpenConnection)
 #define RfcPing (::duckdb::GetRfcApi().RfcPing)
@@ -205,5 +231,7 @@ const string &GetRfcBackendDescription();
 #define RfcSetTraceDir (::duckdb::GetRfcApi().RfcSetTraceDir)
 #define RfcSetTraceLevel (::duckdb::GetRfcApi().RfcSetTraceLevel)
 #define RfcSetXString (::duckdb::GetRfcApi().RfcSetXString)
+#define RfcSubmitTransaction (::duckdb::GetRfcApi().RfcSubmitTransaction)
+#define RfcSubmitUnit (::duckdb::GetRfcApi().RfcSubmitUnit)
 #define RfcUTF8ToSAPUC (::duckdb::GetRfcApi().RfcUTF8ToSAPUC)
 #endif
