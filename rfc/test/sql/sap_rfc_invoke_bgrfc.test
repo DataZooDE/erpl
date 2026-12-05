@@ -1,0 +1,100 @@
+# name: test/sql/rfc/sap_rfc_invoke_bgrfc.test
+# description: bgRFC units in sap_rfc_invoke: type T executes once, type Q is held; states (erpl#259)
+# group: [rfc]
+
+# STFC_WRITE_TO_TCPIC writes each TCPICDAT line into table TCPIC, so counting a
+# marker unique to this run counts how often SAP executed a unit.
+
+require erpl_rfc
+
+require-env ERPL_SAP_ASHOST
+
+require-env ERPL_SAP_SYSNR
+
+require-env ERPL_SAP_USER
+
+require-env ERPL_SAP_PASSWORD
+
+require-env ERPL_SAP_CLIENT
+
+require-env ERPL_SAP_LANG
+
+statement ok
+CREATE SECRET abap_trial (TYPE sap_rfc, ASHOST '${ERPL_SAP_ASHOST}', SYSNR '${ERPL_SAP_SYSNR}',
+                          CLIENT '${ERPL_SAP_CLIENT}', USER '${ERPL_SAP_USER}',
+                          PASSWD '${ERPL_SAP_PASSWORD}', LANG '${ERPL_SAP_LANG}');
+
+statement ok
+SET VARIABLE marker = 'erpl_bgrfc_' || epoch_ms(now())::VARCHAR;
+
+statement ok
+SET VARIABLE marker_filter = 'BUFFER LIKE ''' || getvariable('marker') || '%''';
+
+# --- type T: executed once, a resend with the unit id is a duplicate --------
+
+statement ok
+CREATE TABLE t AS SELECT * FROM sap_rfc_invoke('STFC_WRITE_TO_TCPIC',
+    {'TCPICDAT': [{'LINE': getvariable('marker') || '_t'}]}, unit := 'bgrfc', confirm := false);
+
+# a bgRFC unit id is 32 hexadecimal characters; no queue makes it type T
+query ITTT
+SELECT length(tid), unit_type, queue, status FROM t;
+----
+32	bgrfc	NULL	submitted
+
+statement ok
+SET VARIABLE t_id = (SELECT tid FROM t);
+
+query T
+SELECT status FROM sap_rfc_invoke('STFC_WRITE_TO_TCPIC',
+    {'TCPICDAT': [{'LINE': getvariable('marker') || '_t'}]}, unit := 'bgrfc', confirm := false, tid := getvariable('t_id'));
+----
+submitted
+
+query I
+SELECT count(*) FROM sap_read_table('TCPIC', FILTER=getvariable('marker_filter')) WHERE BUFFER LIKE '%\_t' ESCAPE '\';
+----
+1
+
+# executed and held for the confirm
+query T
+SELECT state FROM sap_rfc_unit_state((SELECT tid, unit_type, queue FROM t));
+----
+committed
+
+# --- type Q: accepted into its queue and held --------------------------------
+
+statement ok
+CREATE TABLE q AS SELECT * FROM sap_rfc_invoke('STFC_WRITE_TO_TCPIC',
+    {'TCPICDAT': [{'LINE': getvariable('marker') || '_q'}]}, unit := 'bgrfc', queue := 'ZERPL_BGRFC_Q', confirm := false);
+
+query TT
+SELECT queue, status FROM q;
+----
+ZERPL_BGRFC_Q	submitted
+
+query T
+SELECT state FROM sap_rfc_unit_state((SELECT tid, unit_type, queue FROM q));
+----
+committed
+
+# --- confirm both: SAP's state follows -----------------------------------------
+
+query I
+SELECT count(*) FILTER (WHERE status = 'confirmed')
+FROM sap_rfc_unit_confirm((SELECT tid, unit_type, queue FROM t UNION ALL SELECT tid, unit_type, queue FROM q));
+----
+2
+
+query TT
+SELECT DISTINCT unit_type, state
+FROM sap_rfc_unit_state((SELECT tid, unit_type, queue FROM t UNION ALL SELECT tid, unit_type, queue FROM q));
+----
+bgrfc	confirmed
+
+# --- classic units have no queryable state ------------------------------------
+
+statement error
+SELECT * FROM sap_rfc_unit_state((SELECT '0A1B2C3D4E5F6A7B8C9D0E1F' AS tid, 'trfc' AS unit_type));
+----
+SAP keeps a queryable state only for bgRFC units

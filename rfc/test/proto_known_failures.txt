@@ -10,3 +10,7 @@
 # erpl#259: erpl-proto's shim refuses a qRFC queue name (RFC_NOT_SUPPORTED in
 # RfcCreateTransaction). Closed by the proto qRFC work in the same issue.
 sap_rfc_invoke_qrfc.test
+
+# erpl#259: erpl-proto's shim stubs every bgRFC client entry point (RfcGetUnitID,
+# RfcCreateUnit, ...: "not implemented"). Closed by the proto bgRFC work in the same issue.
+sap_rfc_invoke_bgrfc.test

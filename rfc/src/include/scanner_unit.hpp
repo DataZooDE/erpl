@@ -8,4 +8,8 @@ namespace duckdb {
 // sap_rfc_invoke(..., unit := ..., confirm := false). See sap_rfc_unit.hpp.
 TableFunction CreateRfcUnitConfirmFunction();
 
+// sap_rfc_unit_state(TABLE): the state SAP reports for bgRFC units (not_found, in_process,
+// committed, rolled_back, confirmed).
+TableFunction CreateRfcUnitStateFunction();
+
 } // namespace duckdb

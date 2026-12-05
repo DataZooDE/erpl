@@ -531,6 +531,18 @@ namespace duckdb {
         }
 
         {
+            CreateTableFunctionInfo info(CreateRfcUnitStateFunction());
+            FunctionDescription desc;
+            desc.description = "The state SAP reports for bgRFC units sent with sap_rfc_invoke(..., unit := 'bgrfc'): not_found, in_process, committed, rolled_back or confirmed. Takes a table with the columns tid and unit_type (and queue for type Q). Classic tRFC/qRFC units have no queryable state.";
+            desc.examples    = {"SELECT * FROM sap_rfc_unit_state((SELECT tid, unit_type, queue FROM sent_units))"};
+            desc.categories  = {"sap"};
+            desc.parameter_names = {"units"};
+            info.descriptions.push_back(std::move(desc));
+            duckdb_compat::NameFunctionsFromDescriptions(info);
+            loader.RegisterFunction(std::move(info));
+        }
+
+        {
             CreateTableFunctionInfo info(CreateRfcShowFunctionScanFunction());
             FunctionDescription desc;
             desc.description = "Search for RFC-enabled function modules in the SAP function library. Filter by FUNCNAME or GROUPNAME patterns using wildcards (*).";

@@ -19,7 +19,10 @@ namespace duckdb {
 
 namespace {
 
+enum class UnitAction : uint8_t { CONFIRM, STATE };
+
 struct UnitConfirmBindData : public TableFunctionData {
+	UnitAction action = UnitAction::CONFIRM;
 	RfcAuthParams auth;
 	idx_t tid_col = DConstants::INVALID_INDEX;
 	idx_t type_col = DConstants::INVALID_INDEX;
@@ -48,23 +51,40 @@ idx_t FindColumn(const vector<string> &names, const char *name) {
 	return DConstants::INVALID_INDEX;
 }
 
-unique_ptr<FunctionData> UnitConfirmBind(ClientContext &context, TableFunctionBindInput &input,
-                                         vector<LogicalType> &return_types, duckdb_compat::BindNames &names) {
-	PostHogTelemetry::Instance().RecordFunctionCall("sap_rfc_unit_confirm");
+unique_ptr<FunctionData> UnitBind(ClientContext &context, TableFunctionBindInput &input,
+                                  vector<LogicalType> &return_types, duckdb_compat::BindNames &names,
+                                  UnitAction action) {
+	const char *fn = action == UnitAction::CONFIRM ? "sap_rfc_unit_confirm" : "sap_rfc_unit_state";
+	PostHogTelemetry::Instance().RecordFunctionCall(fn);
 	auto bind_data = make_uniq<UnitConfirmBindData>();
+	bind_data->action = action;
 	bind_data->tid_col = FindColumn(input.input_table_names, "tid");
 	bind_data->type_col = FindColumn(input.input_table_names, "unit_type");
 	bind_data->queue_col = FindColumn(input.input_table_names, "queue");
 	if (bind_data->tid_col == DConstants::INVALID_INDEX || bind_data->type_col == DConstants::INVALID_INDEX) {
-		throw BinderException("sap_rfc_unit_confirm needs columns tid and unit_type (and queue for a bgRFC unit of "
-		                      "type Q), as sap_rfc_invoke(..., unit := ...) returns them");
+		throw BinderException("%s needs columns tid and unit_type (and queue for a bgRFC unit of type Q), as "
+		                      "sap_rfc_invoke(..., unit := ...) returns them",
+		                      fn);
 	}
 	bind_data->auth = GetAuthParamsFromContext(context, input);
 
 	vector<string> result_names;
 	RfcUnitResultSchema(return_types, result_names);
+	if (action == UnitAction::STATE) {
+		result_names.back() = "state";
+	}
 	duckdb_compat::AssignBindNames(names, result_names);
 	return std::move(bind_data);
+}
+
+unique_ptr<FunctionData> UnitConfirmBind(ClientContext &context, TableFunctionBindInput &input,
+                                         vector<LogicalType> &return_types, duckdb_compat::BindNames &names) {
+	return UnitBind(context, input, return_types, names, UnitAction::CONFIRM);
+}
+
+unique_ptr<FunctionData> UnitStateBind(ClientContext &context, TableFunctionBindInput &input,
+                                       vector<LogicalType> &return_types, duckdb_compat::BindNames &names) {
+	return UnitBind(context, input, return_types, names, UnitAction::STATE);
 }
 
 OperatorResultType UnitConfirmInOut(ExecutionContext &context, TableFunctionInput &data, DataChunk &input,
@@ -86,17 +106,33 @@ OperatorResultType UnitConfirmInOut(ExecutionContext &context, TableFunctionInpu
 			queue = q.IsNull() ? "" : q.ToString();
 		}
 		auto unit_type = ParseRfcUnitType(type.ToString());
-		ConfirmUnit(connection, unit_type, tid.ToString(), queue);
+		string outcome = "confirmed";
+		if (bind_data.action == UnitAction::CONFIRM) {
+			ConfirmUnit(connection, unit_type, tid.ToString(), queue);
+		} else if (unit_type == RfcUnitType::BGRFC) {
+			outcome = GetBgRfcUnitState(connection, tid.ToString(), queue);
+		} else {
+			throw InvalidInputException("sap_rfc_unit_state: SAP keeps a queryable state only for bgRFC units; a "
+			                            "'%s' unit has none (row %llu)",
+			                            RfcUnitTypeName(unit_type), row);
+		}
 		output.SetValue(0, row, Value(tid.ToString()));
 		output.SetValue(1, row, Value(RfcUnitTypeName(unit_type)));
 		output.SetValue(2, row, queue.empty() ? Value(LogicalType::VARCHAR) : Value(queue));
-		output.SetValue(3, row, Value("confirmed"));
+		output.SetValue(3, row, Value(outcome));
 	}
 	duckdb_compat::SetChildCardinality(output, input.size());
 	return OperatorResultType::NEED_MORE_INPUT;
 }
 
 } // namespace
+
+TableFunction CreateRfcUnitStateFunction() {
+	TableFunction fun("sap_rfc_unit_state", {LogicalType::TABLE}, nullptr, UnitStateBind);
+	fun.in_out_function = UnitConfirmInOut;
+	duckdb_compat::AddNamedParameter(fun, "secret", LogicalType::VARCHAR);
+	return fun;
+}
 
 TableFunction CreateRfcUnitConfirmFunction() {
 	TableFunction fun("sap_rfc_unit_confirm", {LogicalType::TABLE}, nullptr, UnitConfirmBind);
