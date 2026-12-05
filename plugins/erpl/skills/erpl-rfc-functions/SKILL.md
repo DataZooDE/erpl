@@ -5,11 +5,13 @@ description: >
   [, path, secret]) with scalar, structure (STRUCT) and table (LIST of STRUCT) arguments, unnesting one
   output table with path => '/TABLE', reading the BAPI RETURN messages, committing write BAPIs inside
   BEGIN ... COMMIT (the DuckDB transaction is the SAP LUW: BAPI_TRANSACTION_COMMIT / _ROLLBACK on one
-  session), and finding and describing function
+  session), sending a call as a transactional unit executed exactly once (unit => 'trfc' | 'qrfc' | 'bgrfc',
+  sap_rfc_invoke_units for one unit per row, sap_rfc_unit_confirm, sap_rfc_unit_state; e.g. IDocs to
+  IDOC_INBOUND_ASYNCHRONOUS), and finding and describing function
   modules with sap_rfc_show_function, sap_rfc_show_groups and sap_rfc_describe_function (import, export,
   changing, tables parameters with their DuckDB types). Use when a user wants to call a BAPI or RFC function
   module (BAPI_*_GETLIST, BAPI_*_GETDETAIL, BAPI_*_CREATE/CHANGE, RFC_*, Z function modules), needs to
-  write to SAP and commit, needs to know a function's
+  write to SAP and commit, needs a call that must not run twice on retry (tRFC/qRFC/bgRFC, TID), needs to know a function's
   parameters, or gets a type or "parameter not found" error from sap_rfc_invoke.
 user-invocable: false
 ---
@@ -114,6 +116,36 @@ COMMIT;   -- BAPI_TRANSACTION_COMMIT (WAIT='X') on the same session; ROLLBACK di
   `_delta`), which keep their own connections — the APE engine commits as it goes and would otherwise commit
   your pending writes. ODP and APE commit their own extraction progress, so `ROLLBACK` does not undo it.
 
+## Exactly once: transactional units (tRFC, qRFC, bgRFC)
+
+`unit => 'trfc' | 'qrfc' | 'bgrfc'` runs the call as a unit SAP executes exactly once. It returns one row
+`tid, unit_type, queue, status` instead of exports. SAP remembers the TID until it is confirmed, so a resend with
+the same TID is a duplicate and does not run again.
+
+```sql
+-- check:skip-live (writes to SAP)
+-- one unit per row; keep the TIDs; confirm only after they are persisted
+CREATE TABLE sent AS
+SELECT * FROM sap_rfc_invoke_units((SELECT job_id, payload AS TCPICDAT FROM jobs),
+                                   'STFC_WRITE_TO_TCPIC', unit => 'bgrfc', confirm => false);
+-- after a crash: resend with the persisted TIDs (a tid column); SAP does not run them twice
+SELECT * FROM sap_rfc_invoke_units((SELECT j.job_id, j.payload AS TCPICDAT, s.tid FROM jobs j JOIN sent s USING (job_id)),
+                                   'STFC_WRITE_TO_TCPIC', unit => 'bgrfc', confirm => false);
+SELECT * FROM sap_rfc_unit_confirm((SELECT tid, unit_type, queue FROM sent));
+```
+
+- **Use `sap_rfc_invoke_units` for more than one call.** `sap_rfc_invoke`'s arguments must be constants
+  (gotcha 1), so it cannot take payloads from a table; `sap_rfc_invoke_units` sends one unit per row. Columns
+  named after parameters are arguments, `tid`/`queue` columns set the unit, other columns pass through.
+- **A confirmed TID is forgotten**: a resend with it runs again. Resend only what you have not confirmed.
+- **`no_commit_check => true` for function modules that commit themselves** (bgRFC only).
+  `IDOC_INBOUND_ASYNCHRONOUS` does: without it the unit fails with `SYSTEM_ILLEGAL_STATEMENT`.
+- **Queued units need the SAP side configured.** qRFC runs when the queue is registered in SMQR; bgRFC with
+  `queue` (type Q) needs an inbound destination owning the queue prefix in SBGRFCCONF. `trfc` and bgRFC
+  without a queue (type T) run on submit and need nothing.
+- `sap_rfc_unit_state` reports a bgRFC unit's state (`committed`, `confirmed`, `rolled_back`, ...).
+- Not inside `BEGIN … COMMIT`: a unit commits on its own.
+
 ## Finding and describing function modules
 
 ```sql
@@ -145,6 +177,7 @@ enabled modules can be called.
 | Find which BAPI exists | `sap_rfc_show_function(FUNCNAME => 'BAPI_<OBJECT>*')` |
 | Function with side effects | Do not call it from exploratory SQL (gotcha 1) |
 | Write BAPI that needs a commit | `BEGIN; SELECT … FROM sap_rfc_invoke('BAPI_…', …); COMMIT;` |
+| A call that must run exactly once, even on retry (IDocs, queued postings) | `unit => 'bgrfc'` (or `'trfc'`), `sap_rfc_invoke_units` for many |
 
 ## Canonical pattern
 

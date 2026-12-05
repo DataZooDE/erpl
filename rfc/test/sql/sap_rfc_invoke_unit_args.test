@@ -1,0 +1,106 @@
+# name: test/sql/rfc/sap_rfc_invoke_unit_args.test
+# description: argument checks of transactional units in sap_rfc_invoke (erpl#259)
+# group: [rfc]
+
+# No SAP system needed: every case below is refused while binding, before a
+# connection is opened. The secret points at an unresolvable host, so a check
+# that ran only after connecting would fail with a logon error instead of the
+# message asserted here.
+
+require erpl_rfc
+
+statement ok
+CREATE SECRET offline (TYPE sap_rfc, ASHOST 'invalid.invalid', SYSNR '00', CLIENT '001',
+                       USER 'NOBODY', PASSWD 'x', LANG 'EN');
+
+# --- unit ---------------------------------------------------------------
+
+statement error
+SELECT * FROM sap_rfc_invoke('STFC_WRITE_TO_TCPIC', {'TCPICDAT': []}, unit := 'xrfc');
+----
+unit must be one of 'trfc', 'qrfc', 'bgrfc'
+
+# case-insensitive, like the other enumerated erpl options; the refusal below
+# comes from the next check (qrfc needs a queue), so 'QRFC' was accepted
+statement error
+SELECT * FROM sap_rfc_invoke('STFC_WRITE_TO_TCPIC', {'TCPICDAT': []}, unit := 'QRFC');
+----
+unit 'qrfc' requires queue
+
+# --- queue --------------------------------------------------------------
+
+statement error
+SELECT * FROM sap_rfc_invoke('STFC_WRITE_TO_TCPIC', {'TCPICDAT': []}, unit := 'trfc', queue := 'ZERPL_Q');
+----
+queue only applies to unit 'qrfc' or 'bgrfc'
+
+statement error
+SELECT * FROM sap_rfc_invoke('STFC_WRITE_TO_TCPIC', {'TCPICDAT': []}, unit := 'qrfc', queue := '');
+----
+unit 'qrfc' requires queue
+
+# qRFC queue names are at most 24 characters (RFC_QUEUE_NAME_LN)
+statement error
+SELECT * FROM sap_rfc_invoke('STFC_WRITE_TO_TCPIC', {'TCPICDAT': []}, unit := 'qrfc',
+                             queue := 'ZERPL_QUEUE_NAME_TOO_LONG');
+----
+queue name is longer than 24 characters
+
+# --- tid ----------------------------------------------------------------
+
+# a tRFC/qRFC TID is 24 characters (RFC_TID_LN)
+statement error
+SELECT * FROM sap_rfc_invoke('STFC_WRITE_TO_TCPIC', {'TCPICDAT': []}, unit := 'trfc', tid := 'ABC');
+----
+tid for unit 'trfc' must be 24 characters
+
+# a bgRFC unit id is 32 hexadecimal characters (RFC_UNITID_LN)
+statement error
+SELECT * FROM sap_rfc_invoke('STFC_WRITE_TO_TCPIC', {'TCPICDAT': []}, unit := 'bgrfc',
+                             tid := 'NOT-A-HEX-UNIT-ID-NOT-A-HEX-UNIT');
+----
+tid for unit 'bgrfc' must be 32 hexadecimal characters
+
+# --- options that only make sense with a unit ----------------------------
+
+statement error
+SELECT * FROM sap_rfc_invoke('STFC_WRITE_TO_TCPIC', {'TCPICDAT': []}, tid := '0A1B2C3D4E5F6A7B8C9D0E1F');
+----
+tid, queue, confirm and no_commit_check require unit
+
+statement error
+SELECT * FROM sap_rfc_invoke('STFC_WRITE_TO_TCPIC', {'TCPICDAT': []}, confirm := false);
+----
+tid, queue, confirm and no_commit_check require unit
+
+# no_commit_check is a bgRFC unit attribute; classic units have no such switch
+statement error
+SELECT * FROM sap_rfc_invoke('STFC_WRITE_TO_TCPIC', {'TCPICDAT': []}, unit := 'trfc', no_commit_check := true);
+----
+no_commit_check only applies to unit 'bgrfc'
+
+statement error
+SELECT * FROM sap_rfc_invoke('STFC_WRITE_TO_TCPIC', {'TCPICDAT': []}, no_commit_check := true);
+----
+tid, queue, confirm and no_commit_check require unit
+
+# a unit call returns no exports, so there is nothing for path to select
+statement error
+SELECT * FROM sap_rfc_invoke('STFC_WRITE_TO_TCPIC', {'TCPICDAT': []}, unit := 'trfc', path := '/TCPICDAT');
+----
+path does not apply to unit calls
+
+# --- not inside BEGIN ... COMMIT -----------------------------------------
+# A unit has its own commit protocol (submit, confirm); inside a DuckDB
+# transaction it would not follow COMMIT or ROLLBACK, so it is refused.
+
+statement ok
+BEGIN
+
+statement error
+SELECT * FROM sap_rfc_invoke('STFC_WRITE_TO_TCPIC', {'TCPICDAT': []}, unit := 'trfc');
+----
+unit calls cannot run inside BEGIN ... COMMIT
+
+statement ok
+ROLLBACK

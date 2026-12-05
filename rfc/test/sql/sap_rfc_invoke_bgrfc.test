@@ -1,0 +1,130 @@
+# name: test/sql/rfc/sap_rfc_invoke_bgrfc.test
+# description: bgRFC units in sap_rfc_invoke: type T and type Q execute once; states (erpl#259)
+# group: [rfc]
+
+# STFC_WRITE_TO_TCPIC writes each TCPICDAT line into table TCPIC, so counting a
+# marker unique to this run counts how often SAP executed a unit.
+#
+# Type Q units are run by SAP's bgRFC inbound scheduler, which needs an inbound
+# destination owning the queue's prefix: scripts/sap/provision.d/50-bgrfc-inbound.sh
+# (ZERPL_BGRFC_IN, prefix ZERPL_BG). Without it SAP stores the unit as a classic qRFC
+# LUW in TRFCQIN and nothing runs it.
+
+require erpl_rfc
+
+require-env ERPL_SAP_ASHOST
+
+require-env ERPL_SAP_SYSNR
+
+require-env ERPL_SAP_USER
+
+require-env ERPL_SAP_PASSWORD
+
+require-env ERPL_SAP_CLIENT
+
+require-env ERPL_SAP_LANG
+
+statement ok
+CREATE SECRET abap_trial (TYPE sap_rfc, ASHOST '${ERPL_SAP_ASHOST}', SYSNR '${ERPL_SAP_SYSNR}',
+                          CLIENT '${ERPL_SAP_CLIENT}', USER '${ERPL_SAP_USER}',
+                          PASSWD '${ERPL_SAP_PASSWORD}', LANG '${ERPL_SAP_LANG}');
+
+statement ok
+SET VARIABLE marker = 'erpl_bgrfc_' || epoch_ms(now())::VARCHAR;
+
+statement ok
+SET VARIABLE marker_filter = 'BUFFER LIKE ''' || getvariable('marker') || '%''';
+
+# --- type T: executed once, a resend with the unit id is a duplicate --------
+
+statement ok
+CREATE TABLE t AS SELECT * FROM sap_rfc_invoke('STFC_WRITE_TO_TCPIC',
+    {'TCPICDAT': [{'LINE': getvariable('marker') || '_t'}]}, unit := 'bgrfc', confirm := false);
+
+# a bgRFC unit id is 32 hexadecimal characters; no queue makes it type T
+query ITTT
+SELECT length(tid), unit_type, queue, status FROM t;
+----
+32	bgrfc	NULL	submitted
+
+statement ok
+SET VARIABLE t_id = (SELECT tid FROM t);
+
+query T
+SELECT status FROM sap_rfc_invoke('STFC_WRITE_TO_TCPIC',
+    {'TCPICDAT': [{'LINE': getvariable('marker') || '_t'}]}, unit := 'bgrfc', confirm := false, tid := getvariable('t_id'));
+----
+submitted
+
+query I
+SELECT count(*) FROM sap_read_table('TCPIC', FILTER=getvariable('marker_filter')) WHERE BUFFER LIKE '%\_t' ESCAPE '\';
+----
+1
+
+# executed and held for the confirm
+query T
+SELECT state FROM sap_rfc_unit_state((SELECT tid, unit_type, queue FROM t));
+----
+committed
+
+# --- type Q: accepted into its queue, run by the scheduler once confirmed -----
+
+statement ok
+CREATE TABLE q AS SELECT * FROM sap_rfc_invoke('STFC_WRITE_TO_TCPIC',
+    {'TCPICDAT': [{'LINE': getvariable('marker') || '_q'}]}, unit := 'bgrfc', queue := 'ZERPL_BGRFC_Q', confirm := false);
+
+query TT
+SELECT queue, status FROM q;
+----
+ZERPL_BGRFC_Q	submitted
+
+query T
+SELECT state FROM sap_rfc_unit_state((SELECT tid, unit_type, queue FROM q));
+----
+committed
+
+# --- confirm both: SAP's state follows -----------------------------------------
+
+query I
+SELECT count(*) FILTER (WHERE status = 'confirmed')
+FROM sap_rfc_unit_confirm((SELECT tid, unit_type, queue FROM t UNION ALL SELECT tid, unit_type, queue FROM q));
+----
+2
+
+query TT
+SELECT DISTINCT unit_type, state
+FROM sap_rfc_unit_state((SELECT tid, unit_type, queue FROM t UNION ALL SELECT tid, unit_type, queue FROM q));
+----
+bgrfc	confirmed
+
+# the scheduler runs the queued unit asynchronously, within seconds once it is up
+# (the first unit after a fresh provisioning can take a scheduler cycle, ~60 s)
+sleep 30 seconds
+
+query I
+SELECT count(*) FROM sap_read_table('TCPIC', FILTER=getvariable('marker_filter')) WHERE BUFFER LIKE '%\_q' ESCAPE '\';
+----
+1
+
+# --- classic units have no queryable state ------------------------------------
+
+statement error
+SELECT * FROM sap_rfc_unit_state((SELECT '0A1B2C3D4E5F6A7B8C9D0E1F' AS tid, 'trfc' AS unit_type));
+----
+SAP keeps a queryable state only for bgRFC units
+
+# --- a function that commits on its own ---------------------------------------
+# bgRFC aborts a unit whose function module runs COMMIT WORK (SYSTEM_ILLEGAL_STATEMENT),
+# since that would break the unit's transactional integrity. Some entry points do it
+# anyway -- IDOC_INBOUND_ASYNCHRONOUS among them -- and no_commit_check := true sets
+# the unit attribute that lets them run (RFC_UNIT_ATTRIBUTES.noCommitCheck).
+
+statement error
+SELECT * FROM sap_rfc_invoke('BAPI_TRANSACTION_COMMIT', {'WAIT': 'X'}, unit := 'bgrfc');
+----
+SYSTEM_ILLEGAL_STATEMENT
+
+query T
+SELECT status FROM sap_rfc_invoke('BAPI_TRANSACTION_COMMIT', {'WAIT': 'X'}, unit := 'bgrfc', no_commit_check := true);
+----
+confirmed

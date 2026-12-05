@@ -14,6 +14,7 @@
 #include "pragma_ini.hpp"
 #include "pragma_tunnel_deprecated.hpp"
 #include "scanner_invoke.hpp"
+#include "scanner_unit.hpp"
 #include "scanner_show_groups.hpp"
 #include "scanner_describe_function.hpp"
 #include "scanner_show_functions.hpp"
@@ -503,14 +504,51 @@ namespace duckdb {
         {
             CreateTableFunctionInfo info(CreateRfcInvokeScanFunction());
             FunctionDescription desc;
-            desc.description = "Call any RFC-enabled SAP function module and return its result as a table. Function parameters are passed as STRUCT values, e.g. {'REQUTEXT': 'Hello'}.";
+            desc.description = "Call any RFC-enabled SAP function module and return its result as a table. Function parameters are passed as STRUCT values, e.g. {'REQUTEXT': 'Hello'}. With unit := 'trfc' | 'qrfc' | 'bgrfc' the call runs as one transactional unit, executed exactly once by SAP, and returns its tid, unit_type, queue and status instead of exports; confirm := false plus a resend with tid := makes retries safe.";
             // Function parameters travel as a STRUCT, not as named arguments: the only
-            // named parameters this function takes are `path` and `secret`, so
-            // REQUTEXT='Hello' is rejected by the binder.
+            // named parameters this function takes are path, secret and the unit options
+            // (unit, queue, tid, confirm), so REQUTEXT='Hello' is rejected by the binder.
             desc.examples    = {"SELECT * FROM sap_rfc_invoke('STFC_CONNECTION', {'REQUTEXT': 'Hello'})",
-                                "SELECT * FROM sap_rfc_invoke('BAPI_FLIGHT_GETLIST', path='/FLIGHT_LIST')"};
+                                "SELECT * FROM sap_rfc_invoke('BAPI_FLIGHT_GETLIST', path='/FLIGHT_LIST')",
+                                "SELECT * FROM sap_rfc_invoke('STFC_WRITE_TO_TCPIC', {'TCPICDAT': [{'LINE': 'hello'}]}, unit := 'trfc')"};
             desc.categories  = {"sap"};
             desc.parameter_names = {"function_name"};
+            info.descriptions.push_back(std::move(desc));
+            duckdb_compat::NameFunctionsFromDescriptions(info);
+            loader.RegisterFunction(std::move(info));
+        }
+
+        {
+            CreateTableFunctionInfo info(CreateRfcUnitConfirmFunction());
+            FunctionDescription desc;
+            desc.description = "Confirm transactional units that sap_rfc_invoke(..., unit := ..., confirm := false) submitted. Takes a table with the columns tid and unit_type (and queue for a bgRFC unit of type Q), as sap_rfc_invoke returns them. After the confirm SAP forgets the TID, so a resend with it would execute again.";
+            desc.examples    = {"SELECT * FROM sap_rfc_unit_confirm((SELECT tid, unit_type, queue FROM sent_units))"};
+            desc.categories  = {"sap"};
+            desc.parameter_names = {"units"};
+            info.descriptions.push_back(std::move(desc));
+            duckdb_compat::NameFunctionsFromDescriptions(info);
+            loader.RegisterFunction(std::move(info));
+        }
+
+        {
+            CreateTableFunctionInfo info(CreateRfcInvokeUnitsFunction());
+            FunctionDescription desc;
+            desc.description = "Send one transactional unit (unit := 'trfc' | 'qrfc' | 'bgrfc') per input row. Columns named after the function's parameters are its arguments; tid and queue columns set the unit per row, for a resend; every other column passes through ahead of tid, unit_type, queue and status. The bulk form of sap_rfc_invoke(..., unit := ...), whose arguments must be constants.";
+            desc.examples    = {"SELECT * FROM sap_rfc_invoke_units((SELECT job_id, [{'LINE': text}] AS TCPICDAT FROM jobs), 'STFC_WRITE_TO_TCPIC', unit := 'bgrfc')"};
+            desc.categories  = {"sap"};
+            desc.parameter_names = {"rows", "function_name"};
+            info.descriptions.push_back(std::move(desc));
+            duckdb_compat::NameFunctionsFromDescriptions(info);
+            loader.RegisterFunction(std::move(info));
+        }
+
+        {
+            CreateTableFunctionInfo info(CreateRfcUnitStateFunction());
+            FunctionDescription desc;
+            desc.description = "The state SAP reports for bgRFC units sent with sap_rfc_invoke(..., unit := 'bgrfc'): not_found, in_process, committed, rolled_back or confirmed. Takes a table with the columns tid and unit_type (and queue for type Q). Classic tRFC/qRFC units have no queryable state.";
+            desc.examples    = {"SELECT * FROM sap_rfc_unit_state((SELECT tid, unit_type, queue FROM sent_units))"};
+            desc.categories  = {"sap"};
+            desc.parameter_names = {"units"};
             info.descriptions.push_back(std::move(desc));
             duckdb_compat::NameFunctionsFromDescriptions(info);
             loader.RegisterFunction(std::move(info));

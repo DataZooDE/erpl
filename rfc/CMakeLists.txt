@@ -66,6 +66,7 @@ set(EXTENSION_SOURCES
       src/erpl_tracing.cpp
       src/sap_connection.cpp
       src/sap_luw.cpp
+      src/sap_rfc_unit.cpp
       src/sap_rfc_api.cpp
       src/sap_function.cpp
       src/sap_type_conversion.cpp
@@ -73,6 +74,7 @@ set(EXTENSION_SOURCES
       src/duckdb_argument_helper.cpp
       src/duckdb_serialization_helper.cpp
       src/scanner_invoke.cpp
+      src/scanner_unit.cpp
       src/scanner_show_groups.cpp
       src/scanner_show_functions.cpp
       src/scanner_describe_function.cpp
