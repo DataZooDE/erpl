@@ -18,13 +18,17 @@
 #include "duckdb/function/table_function.hpp"
 #include "sap_rfc_api.hpp"
 
+#include "duckdb_compat.hpp"
+
 #include <memory>
 #include <string>
 #include <vector>
 
 namespace duckdb {
 
-class RfcConnection;
+// A struct (sap_connection.hpp): MSVC mangles class and struct differently, so a
+// forward declaration with the other key leaves the definitions unresolved at link time.
+struct RfcConnection;
 
 enum class RfcUnitType : uint8_t { NONE, TRFC, QRFC, BGRFC };
 
@@ -51,7 +55,32 @@ struct RfcUnitOptions {
 // Everything is checked here, before a connection is opened, so a wrong call fails fast
 // and offline. `has_path` and `in_explicit_transaction` feed the checks that depend on
 // the rest of the call.
-RfcUnitOptions ParseRfcUnitOptions(const named_parameter_map_t &params, bool has_path, bool in_explicit_transaction);
+struct RfcUnitOptionValues {
+	const Value *unit = nullptr;
+	const Value *queue = nullptr;
+	const Value *tid = nullptr;
+	const Value *confirm = nullptr;
+	const Value *no_commit_check = nullptr;
+};
+RfcUnitOptions ParseRfcUnitOptionValues(const RfcUnitOptionValues &values, bool has_path,
+                                        bool in_explicit_transaction);
+
+// The named-parameter map is keyed by string before DuckDB 2.0 and by Identifier in 2.0;
+// FindNamedParameter reads either. A NULL value counts as not given.
+template <class MAP>
+RfcUnitOptions ParseRfcUnitOptions(const MAP &params, bool has_path, bool in_explicit_transaction) {
+	auto find = [&](const char *name) -> const Value * {
+		auto value = duckdb_compat::FindNamedParameter(params, name);
+		return value && !value->IsNull() ? value : nullptr;
+	};
+	RfcUnitOptionValues values;
+	values.unit = find("unit");
+	values.queue = find("queue");
+	values.tid = find("tid");
+	values.confirm = find("confirm");
+	values.no_commit_check = find("no_commit_check");
+	return ParseRfcUnitOptionValues(values, has_path, in_explicit_transaction);
+}
 
 struct RfcUnitResult {
 	std::string tid;

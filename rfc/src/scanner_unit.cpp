@@ -44,7 +44,7 @@ struct UnitConfirmBindData : public TableFunctionData {
 	}
 };
 
-idx_t FindColumn(const vector<string> &names, const char *name) {
+idx_t FindColumn(const std::vector<std::string> &names, const char *name) {
 	for (idx_t i = 0; i < names.size(); i++) {
 		if (StringUtil::CIEquals(names[i], name)) {
 			return i;
@@ -60,9 +60,10 @@ unique_ptr<FunctionData> UnitBind(ClientContext &context, TableFunctionBindInput
 	PostHogTelemetry::Instance().RecordFunctionCall(fn);
 	auto bind_data = make_uniq<UnitConfirmBindData>();
 	bind_data->action = action;
-	bind_data->tid_col = FindColumn(input.input_table_names, "tid");
-	bind_data->type_col = FindColumn(input.input_table_names, "unit_type");
-	bind_data->queue_col = FindColumn(input.input_table_names, "queue");
+	auto input_names = duckdb_compat::Strs(input.input_table_names);
+	bind_data->tid_col = FindColumn(input_names, "tid");
+	bind_data->type_col = FindColumn(input_names, "unit_type");
+	bind_data->queue_col = FindColumn(input_names, "queue");
 	if (bind_data->tid_col == DConstants::INVALID_INDEX || bind_data->type_col == DConstants::INVALID_INDEX) {
 		throw BinderException("%s needs columns tid and unit_type (and queue for a bgRFC unit of type Q), as "
 		                      "sap_rfc_invoke(..., unit := ...) returns them",
@@ -147,7 +148,7 @@ unique_ptr<FunctionData> InvokeUnitsBind(ClientContext &context, TableFunctionBi
                                          vector<LogicalType> &return_types, duckdb_compat::BindNames &names) {
 	PostHogTelemetry::Instance().RecordFunctionCall("sap_rfc_invoke_units");
 	auto bind_data = make_uniq<InvokeUnitsBindData>();
-	if (input.named_parameters.find("unit") == input.named_parameters.end()) {
+	if (!duckdb_compat::FindNamedParameter(input.named_parameters, "unit")) {
 		throw BinderException("sap_rfc_invoke_units requires unit := 'trfc' | 'qrfc' | 'bgrfc': it sends one "
 		                      "transactional unit per row (use sap_rfc_invoke for a synchronous call)");
 	}
@@ -160,8 +161,10 @@ unique_ptr<FunctionData> InvokeUnitsBind(ClientContext &context, TableFunctionBi
 	auto parameter_names = function->GetParameterNames();
 
 	vector<string> result_names;
-	for (idx_t col = 0; col < input.input_table_names.size(); col++) {
-		const auto &name = input.input_table_names[col];
+	// strings before DuckDB 2.0, Identifiers in 2.0
+	auto input_names = duckdb_compat::Strs(input.input_table_names);
+	for (idx_t col = 0; col < input_names.size(); col++) {
+		const auto &name = input_names[col];
 		if (StringUtil::CIEquals(name, "tid")) {
 			bind_data->tid_col = col;
 			continue;

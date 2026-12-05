@@ -16,13 +16,6 @@ namespace {
 
 constexpr idx_t QRFC_QUEUE_NAME_MAX = 24; // RFC_QUEUE_NAME_LN in the tRFC/qRFC protocol
 
-const Value *NamedParam(const named_parameter_map_t &params, const char *name) {
-	auto it = params.find(name);
-	if (it == params.end() || it->second.IsNull()) {
-		return nullptr;
-	}
-	return &it->second;
-}
 
 bool IsHex(const std::string &s) {
 	for (auto c : s) {
@@ -105,13 +98,14 @@ RfcUnitType ParseRfcUnitType(const std::string &name) {
 	throw InvalidInputException("unit must be one of 'trfc', 'qrfc', 'bgrfc', not '%s'", name);
 }
 
-RfcUnitOptions ParseRfcUnitOptions(const named_parameter_map_t &params, bool has_path, bool in_explicit_transaction) {
+RfcUnitOptions ParseRfcUnitOptionValues(const RfcUnitOptionValues &values, bool has_path,
+                                        bool in_explicit_transaction) {
 	RfcUnitOptions options;
-	auto unit = NamedParam(params, "unit");
-	auto queue = NamedParam(params, "queue");
-	auto tid = NamedParam(params, "tid");
-	auto confirm = NamedParam(params, "confirm");
-	auto no_commit_check = NamedParam(params, "no_commit_check");
+	auto unit = values.unit;
+	auto queue = values.queue;
+	auto tid = values.tid;
+	auto confirm = values.confirm;
+	auto no_commit_check = values.no_commit_check;
 
 	if (!unit) {
 		if (queue || tid || confirm || no_commit_check) {
