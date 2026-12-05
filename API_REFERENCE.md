@@ -67,6 +67,9 @@ SELECT * FROM sap_bics_show_cubes();
 |----------|---------|---------|
 | `sap_read_table` | Read SAP table data | `SELECT * FROM sap_read_table('SFLIGHT')` |
 | `sap_rfc_invoke` | Call any RFC function | `SELECT * FROM sap_rfc_invoke('STFC_CONNECTION', {'REQUTEXT': 'Hi'})` |
+| `sap_rfc_invoke_units` | One transactional unit (tRFC/qRFC/bgRFC) per row, exactly once | `SELECT * FROM sap_rfc_invoke_units((SELECT ...), 'IDOC_INBOUND_ASYNCHRONOUS', unit := 'bgrfc', no_commit_check := true)` |
+| `sap_rfc_unit_confirm` | Confirm units sent with `confirm := false` | `SELECT * FROM sap_rfc_unit_confirm((SELECT tid, unit_type, queue FROM sent))` |
+| `sap_rfc_unit_state` | SAP-side state of bgRFC units | `SELECT * FROM sap_rfc_unit_state((SELECT tid, unit_type, queue FROM sent))` |
 | `sap_show_tables` | Search SAP tables | `SELECT * FROM sap_show_tables(TABLENAME='*FLIGHT*')` |
 | `sap_describe_fields` | Get table field metadata | `SELECT * FROM sap_describe_fields('SFLIGHT')` |
 | `sap_rfc_authorizations` | List RFC modules each function uses (for S_RFC) | `SELECT * FROM sap_rfc_authorizations()` |
@@ -197,9 +200,10 @@ SELECT * FROM sap_read_table('SFLIGHT', SECRET='my_sap');
 
 ---
 
-#### `sap_rfc_invoke(function_name, ...args [, path, secret])`
+#### `sap_rfc_invoke(function_name, ...args [, path, secret, unit, queue, tid, confirm, no_commit_check])`
 
-Invoke any SAP RFC function module. Accepts variable arguments as STRUCT or scalar values.
+Invoke any SAP RFC function module. Accepts variable arguments as STRUCT or scalar values. With `unit` the call runs
+as a transactional unit instead; see [Transactional units](#transactional-units-trfc-qrfc-bgrfc).
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
@@ -207,6 +211,7 @@ Invoke any SAP RFC function module. Accepts variable arguments as STRUCT or scal
 | `...args` | ANY (varargs) | — | Function parameters as structs/values |
 | `path` | VARCHAR | — | Path to select specific output (e.g. `'/RFCTABLE'`) |
 | `secret` | VARCHAR | — | Named secret to use |
+| `unit`, `queue`, `tid`, `confirm`, `no_commit_check` | | — | Transactional unit options, see below |
 
 ```sql
 -- Simple function call
@@ -310,6 +315,78 @@ COMMIT;   -- BAPI_TRANSACTION_COMMIT (WAIT='X') on the same session
   `sap_bics_describe`. **Not verified:** the ODP/APE administrative pragmas on an *existing* subscription (they may
   take a code path that commits), and `sap_ape_read_delta` (no CDC-enabled entity on the trial). BICS navigation state (`sap_bics_begin` … `sap_bics_end`) is stored
   by erpl through its own DuckDB connection, so it is kept on `ROLLBACK` as well.
+
+#### Transactional units: tRFC, qRFC, bgRFC
+
+A **transactional unit** is executed by SAP exactly once. The client identifies it by a transaction ID (tRFC/qRFC:
+24 characters) or a bgRFC unit ID (32 hexadecimal characters); SAP remembers the ID until the unit is
+**confirmed**. Until then, a second submission with the same ID is recognised as a duplicate and not executed
+again. That makes a resend after a timeout or a crash safe, which a synchronous `sap_rfc_invoke` cannot offer.
+Typical use: sending IDocs to `IDOC_INBOUND_ASYNCHRONOUS`.
+
+```sql
+-- one unit, executed once, confirmed in the same call
+SELECT * FROM sap_rfc_invoke('STFC_WRITE_TO_TCPIC', {'TCPICDAT': [{'LINE': 'hello'}]}, unit := 'trfc');
+-- tid                       unit_type  queue  status
+-- AC1100034A606B13E2350008  trfc       NULL   confirmed
+```
+
+| Named parameter | `sap_rfc_invoke` | `sap_rfc_invoke_units` | Meaning |
+|---|---|---|---|
+| `unit` | optional | **required** | `'trfc'`, `'qrfc'` or `'bgrfc'` (case-insensitive). Without it `sap_rfc_invoke` is the synchronous call. |
+| `queue` | optional | optional, or a `queue` column | qRFC: the inbound queue (required, at most 24 characters). bgRFC: makes the unit type Q (queued) instead of type T. Not allowed for `trfc`. |
+| `tid` | optional | a `tid` column | Resend with an ID the caller persisted. Empty: SAP issues a new one. |
+| `confirm` | default `true` | default `true` | `false` leaves the unit submitted, so its ID still protects a resend; confirm later with `sap_rfc_unit_confirm`. |
+| `no_commit_check` | default `false` | default `false` | bgRFC only: lets the function module run `COMMIT WORK` itself. Without it bgRFC aborts such a unit (`SYSTEM_ILLEGAL_STATEMENT`). **`IDOC_INBOUND_ASYNCHRONOUS` needs it.** |
+
+A unit call returns one row `tid, unit_type, queue, status` (`status`: `submitted` or `confirmed`) and no exports;
+`path` is refused. Unit calls are refused inside `BEGIN … COMMIT`: a unit commits on its own and would not follow
+the DuckDB transaction's `COMMIT` or `ROLLBACK`.
+
+**Exactly once, after a crash.** Persist the IDs, resend what you are unsure about, then confirm:
+
+```sql
+-- 1. send without confirming; keep the TIDs next to your own keys
+CREATE TABLE sent AS
+SELECT * FROM sap_rfc_invoke_units((SELECT job_id, payload AS TCPICDAT FROM jobs),
+                                   'STFC_WRITE_TO_TCPIC', unit := 'bgrfc', confirm := false);
+-- 2. after a restart: resend with the persisted TIDs; SAP does not execute them twice
+SELECT * FROM sap_rfc_invoke_units((SELECT j.job_id, j.payload AS TCPICDAT, s.tid FROM jobs j JOIN sent s USING (job_id)),
+                                   'STFC_WRITE_TO_TCPIC', unit := 'bgrfc', confirm := false);
+-- 3. confirm: SAP forgets the TIDs
+SELECT * FROM sap_rfc_unit_confirm((SELECT tid, unit_type, queue FROM sent));
+```
+
+After the confirm SAP has forgotten the ID: **a resend with a confirmed ID executes again.** Resend only units you
+have not confirmed.
+
+What SAP does with each kind (observed on the A4H trial):
+
+| Unit | Executed | Needs on the SAP side |
+|---|---|---|
+| `trfc` | while it is submitted | nothing |
+| `qrfc` | when its inbound queue runs, in queue order | the queue registered in the QIN scheduler (SMQR); until then the units wait in TRFCQIN (`READY`). `TRFC_QIN_ACTIVATE` runs a queue by hand |
+| `bgrfc`, type T (no `queue`) | while it is submitted | nothing |
+| `bgrfc`, type Q (`queue`) | asynchronously by the bgRFC inbound scheduler, within seconds | SBGRFCCONF: a supervisor destination and an inbound destination owning the queue's prefix. Without an owning inbound destination SAP stores the unit as a classic qRFC LUW in TRFCQIN |
+
+#### `sap_rfc_invoke_units(rows, function_name, unit := ... [, queue, confirm, no_commit_check, secret])`
+
+One transactional unit per input row; the bulk form of `sap_rfc_invoke(..., unit := ...)`, whose arguments must be
+constants. `rows` is a subquery. Columns named after the function's parameters (case-insensitive) are its arguments;
+`tid` and `queue` columns set the unit per row; every other column passes through, ahead of `tid, unit_type, queue,
+status`.
+
+#### `sap_rfc_unit_confirm(units [, secret])`
+
+Confirms units submitted with `confirm := false`. `units` is a subquery with the columns `tid` and `unit_type`, and
+`queue` for a bgRFC unit of type Q, as the unit calls return them. Returns `tid, unit_type, queue, status`
+(`confirmed`).
+
+#### `sap_rfc_unit_state(units [, secret])`
+
+The state SAP reports for bgRFC units: `not_found`, `in_process`, `committed` (executed or persisted, waiting for the
+confirm), `rolled_back` (resend it) or `confirmed`. Same input as `sap_rfc_unit_confirm`; returns `tid, unit_type,
+queue, state`. Classic tRFC/qRFC units have no queryable state and are refused.
 
 ---
 
