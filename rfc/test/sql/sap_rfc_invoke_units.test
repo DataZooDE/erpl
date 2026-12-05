@@ -1,0 +1,101 @@
+# name: test/sql/rfc/sap_rfc_invoke_units.test
+# description: sap_rfc_invoke_units sends one transactional unit per input row (erpl#259)
+# group: [rfc]
+
+# sap_rfc_invoke binds its arguments as constants, so it cannot take them from a
+# table. sap_rfc_invoke_units can: every input row becomes one unit. Columns named
+# after the function's parameters are its arguments; tid and queue columns set the
+# unit's TID and queue per row (a resend); every other column passes through, so a
+# job keeps its own keys next to the TIDs it has to persist.
+
+require erpl_rfc
+
+require-env ERPL_SAP_ASHOST
+
+require-env ERPL_SAP_SYSNR
+
+require-env ERPL_SAP_USER
+
+require-env ERPL_SAP_PASSWORD
+
+require-env ERPL_SAP_CLIENT
+
+require-env ERPL_SAP_LANG
+
+statement ok
+CREATE SECRET abap_trial (TYPE sap_rfc, ASHOST '${ERPL_SAP_ASHOST}', SYSNR '${ERPL_SAP_SYSNR}',
+                          CLIENT '${ERPL_SAP_CLIENT}', USER '${ERPL_SAP_USER}',
+                          PASSWD '${ERPL_SAP_PASSWORD}', LANG '${ERPL_SAP_LANG}');
+
+statement ok
+SET VARIABLE marker = 'erpl_units_' || epoch_ms(now())::VARCHAR;
+
+statement ok
+SET VARIABLE marker_filter = 'BUFFER LIKE ''' || getvariable('marker') || '%''';
+
+statement ok
+CREATE TABLE jobs AS
+SELECT i AS job_id, [{'LINE': getvariable('marker') || '_' || i::VARCHAR}] AS TCPICDAT FROM range(1, 4) t(i);
+
+# --- one unit per row, keys passed through ------------------------------------
+
+statement ok
+CREATE TABLE sent AS SELECT * FROM sap_rfc_invoke_units((SELECT job_id, TCPICDAT FROM jobs), 'STFC_WRITE_TO_TCPIC',
+                                                        unit := 'trfc', confirm := false);
+
+query T
+SELECT string_agg(column_name, ',' ORDER BY ordinal_position) FROM information_schema.columns WHERE table_name = 'sent';
+----
+job_id,tid,unit_type,queue,status
+
+query IIIIT
+SELECT count(*), count(DISTINCT tid), min(job_id), max(job_id), string_agg(DISTINCT status, '|') FROM sent;
+----
+3	3	1	3	submitted
+
+query I
+SELECT count(*) FROM sap_read_table('TCPIC', FILTER=getvariable('marker_filter'));
+----
+3
+
+# --- the job restarts: resend every row with its persisted TID ------------------
+
+query I
+SELECT count(*) FILTER (WHERE r.tid = s.tid AND r.status = 'submitted')
+FROM sap_rfc_invoke_units((SELECT j.job_id, j.TCPICDAT, s.tid FROM jobs j JOIN sent s USING (job_id)),
+                          'STFC_WRITE_TO_TCPIC', unit := 'trfc', confirm := false) r
+JOIN sent s USING (job_id);
+----
+3
+
+query I
+SELECT count(*) FROM sap_read_table('TCPIC', FILTER=getvariable('marker_filter'));
+----
+3
+
+query I
+SELECT count(*) FILTER (WHERE status = 'confirmed') FROM sap_rfc_unit_confirm((SELECT tid, unit_type FROM sent));
+----
+3
+
+# --- bgRFC type T, confirmed in the same call --------------------------------
+
+query II
+SELECT count(DISTINCT tid), count(*) FILTER (WHERE status = 'confirmed' AND length(tid) = 32)
+FROM sap_rfc_invoke_units((SELECT 10 + job_id AS job_id,
+                                  [{'LINE': getvariable('marker') || '_bg' || job_id::VARCHAR}] AS TCPICDAT FROM jobs),
+                          'STFC_WRITE_TO_TCPIC', unit := 'bgrfc');
+----
+3	3
+
+query I
+SELECT count(*) FROM sap_read_table('TCPIC', FILTER=getvariable('marker_filter')) WHERE BUFFER LIKE '%\_bg%' ESCAPE '\';
+----
+3
+
+# --- unit is required: this function exists for transactional units -----------
+
+statement error
+SELECT * FROM sap_rfc_invoke_units((SELECT job_id, TCPICDAT FROM jobs), 'STFC_WRITE_TO_TCPIC');
+----
+sap_rfc_invoke_units requires unit := 'trfc' | 'qrfc' | 'bgrfc'
