@@ -88,3 +88,22 @@ query I
 SELECT count(*) FROM sap_read_table('TCPIC', FILTER=getvariable('marker_filter')) WHERE BUFFER LIKE '%\_b' ESCAPE '\';
 ----
 2
+
+# --- a unit larger than one ARFC_DEST_SHIP DATA row -----------------------------
+# SAP stores a queued call in rows of 1918 bytes; an IDoc of a few segments already
+# needs several. 60 lines are about 9 KB: every line must arrive, and only once.
+
+statement ok
+SET VARIABLE big_lines = (SELECT list({'LINE': getvariable('marker') || '_c' || lpad(i::VARCHAR, 3, '0')} ORDER BY i)
+                          FROM range(1, 61) t(i));
+
+query T
+SELECT status FROM sap_rfc_invoke('STFC_WRITE_TO_TCPIC', {'TCPICDAT': getvariable('big_lines')}, unit := 'trfc');
+----
+confirmed
+
+query II
+SELECT count(*), count(DISTINCT BUFFER)
+FROM sap_read_table('TCPIC', FILTER=getvariable('marker_filter')) WHERE BUFFER LIKE '%\_c___' ESCAPE '\';
+----
+60	60
