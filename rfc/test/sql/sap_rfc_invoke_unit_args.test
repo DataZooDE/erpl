@@ -66,12 +66,23 @@ tid for unit 'bgrfc' must be 32 hexadecimal characters
 statement error
 SELECT * FROM sap_rfc_invoke('STFC_WRITE_TO_TCPIC', {'TCPICDAT': []}, tid := '0A1B2C3D4E5F6A7B8C9D0E1F');
 ----
-tid, queue and confirm require unit
+tid, queue, confirm and no_commit_check require unit
 
 statement error
 SELECT * FROM sap_rfc_invoke('STFC_WRITE_TO_TCPIC', {'TCPICDAT': []}, confirm := false);
 ----
-tid, queue and confirm require unit
+tid, queue, confirm and no_commit_check require unit
+
+# no_commit_check is a bgRFC unit attribute; classic units have no such switch
+statement error
+SELECT * FROM sap_rfc_invoke('STFC_WRITE_TO_TCPIC', {'TCPICDAT': []}, unit := 'trfc', no_commit_check := true);
+----
+no_commit_check only applies to unit 'bgrfc'
+
+statement error
+SELECT * FROM sap_rfc_invoke('STFC_WRITE_TO_TCPIC', {'TCPICDAT': []}, no_commit_check := true);
+----
+tid, queue, confirm and no_commit_check require unit
 
 # a unit call returns no exports, so there is nothing for path to select
 statement error

@@ -112,3 +112,19 @@ statement error
 SELECT * FROM sap_rfc_unit_state((SELECT '0A1B2C3D4E5F6A7B8C9D0E1F' AS tid, 'trfc' AS unit_type));
 ----
 SAP keeps a queryable state only for bgRFC units
+
+# --- a function that commits on its own ---------------------------------------
+# bgRFC aborts a unit whose function module runs COMMIT WORK (SYSTEM_ILLEGAL_STATEMENT),
+# since that would break the unit's transactional integrity. Some entry points do it
+# anyway -- IDOC_INBOUND_ASYNCHRONOUS among them -- and no_commit_check := true sets
+# the unit attribute that lets them run (RFC_UNIT_ATTRIBUTES.noCommitCheck).
+
+statement error
+SELECT * FROM sap_rfc_invoke('BAPI_TRANSACTION_COMMIT', {'WAIT': 'X'}, unit := 'bgrfc');
+----
+COMMIT WORK is not allowed
+
+query T
+SELECT status FROM sap_rfc_invoke('BAPI_TRANSACTION_COMMIT', {'WAIT': 'X'}, unit := 'bgrfc', no_commit_check := true);
+----
+confirmed
