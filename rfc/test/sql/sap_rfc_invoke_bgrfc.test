@@ -122,7 +122,7 @@ SAP keeps a queryable state only for bgRFC units
 statement error
 SELECT * FROM sap_rfc_invoke('BAPI_TRANSACTION_COMMIT', {'WAIT': 'X'}, unit := 'bgrfc');
 ----
-COMMIT WORK is not allowed
+SYSTEM_ILLEGAL_STATEMENT
 
 query T
 SELECT status FROM sap_rfc_invoke('BAPI_TRANSACTION_COMMIT', {'WAIT': 'X'}, unit := 'bgrfc', no_commit_check := true);

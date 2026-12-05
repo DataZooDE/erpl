@@ -38,6 +38,9 @@ struct RfcUnitOptions {
 	// Caller-supplied TID / unit id for a resend. Empty: a new one is drawn from SAP.
 	std::string tid;
 	bool confirm = true;
+	// bgRFC only: lets the unit's function module run COMMIT WORK itself (the unit
+	// attribute noCommitCheck), as IDOC_INBOUND_ASYNCHRONOUS does.
+	bool no_commit_check = false;
 
 	bool IsUnit() const {
 		return type != RfcUnitType::NONE;

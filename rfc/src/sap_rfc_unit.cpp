@@ -111,10 +111,12 @@ RfcUnitOptions ParseRfcUnitOptions(const named_parameter_map_t &params, bool has
 	auto queue = NamedParam(params, "queue");
 	auto tid = NamedParam(params, "tid");
 	auto confirm = NamedParam(params, "confirm");
+	auto no_commit_check = NamedParam(params, "no_commit_check");
 
 	if (!unit) {
-		if (queue || tid || confirm) {
-			throw InvalidInputException("tid, queue and confirm require unit := 'trfc' | 'qrfc' | 'bgrfc'");
+		if (queue || tid || confirm || no_commit_check) {
+			throw InvalidInputException(
+			    "tid, queue, confirm and no_commit_check require unit := 'trfc' | 'qrfc' | 'bgrfc'");
 		}
 		return options;
 	}
@@ -124,6 +126,10 @@ RfcUnitOptions ParseRfcUnitOptions(const named_parameter_map_t &params, bool has
 	options.queue = queue ? queue->GetValue<string>() : "";
 	options.tid = tid ? tid->GetValue<string>() : "";
 	options.confirm = confirm ? confirm->GetValue<bool>() : true;
+	options.no_commit_check = no_commit_check ? no_commit_check->GetValue<bool>() : false;
+	if (no_commit_check && options.type != RfcUnitType::BGRFC) {
+		throw InvalidInputException("no_commit_check only applies to unit 'bgrfc': it is a bgRFC unit attribute");
+	}
 
 	if (options.type == RfcUnitType::TRFC && queue) {
 		throw InvalidInputException("queue only applies to unit 'qrfc' or 'bgrfc'; a 'trfc' unit has no queue");
@@ -196,6 +202,7 @@ RfcUnitResult InvokeInUnit(std::shared_ptr<RfcConnection> connection, const std:
 		const SAP_UC *queue_names[1] = {queue_uc.get()};
 		RFC_UNIT_ATTRIBUTES attributes;
 		std::memset(&attributes, 0, sizeof(attributes));
+		attributes.noCommitCheck = options.no_commit_check ? 1 : 0;
 		RFC_UNIT_IDENTIFIER identifier;
 		std::memset(&identifier, 0, sizeof(identifier));
 

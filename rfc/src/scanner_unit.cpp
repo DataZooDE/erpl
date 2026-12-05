@@ -248,6 +248,7 @@ TableFunction CreateRfcInvokeUnitsFunction() {
 	duckdb_compat::AddNamedParameter(fun, "unit", LogicalType::VARCHAR);
 	duckdb_compat::AddNamedParameter(fun, "queue", LogicalType::VARCHAR);
 	duckdb_compat::AddNamedParameter(fun, "confirm", LogicalType::BOOLEAN);
+	duckdb_compat::AddNamedParameter(fun, "no_commit_check", LogicalType::BOOLEAN);
 	return fun;
 }
 
