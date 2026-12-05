@@ -1,9 +1,14 @@
 # name: test/sql/rfc/sap_rfc_invoke_bgrfc.test
-# description: bgRFC units in sap_rfc_invoke: type T executes once, type Q is held; states (erpl#259)
+# description: bgRFC units in sap_rfc_invoke: type T and type Q execute once; states (erpl#259)
 # group: [rfc]
 
 # STFC_WRITE_TO_TCPIC writes each TCPICDAT line into table TCPIC, so counting a
 # marker unique to this run counts how often SAP executed a unit.
+#
+# Type Q units are run by SAP's bgRFC inbound scheduler, which needs an inbound
+# destination owning the queue's prefix: scripts/sap/provision.d/50-bgrfc-inbound.sh
+# (ZERPL_BGRFC_IN, prefix ZERPL_BG). Without it SAP stores the unit as a classic qRFC
+# LUW in TRFCQIN and nothing runs it.
 
 require erpl_rfc
 
@@ -62,7 +67,7 @@ SELECT state FROM sap_rfc_unit_state((SELECT tid, unit_type, queue FROM t));
 ----
 committed
 
-# --- type Q: accepted into its queue and held --------------------------------
+# --- type Q: accepted into its queue, run by the scheduler once confirmed -----
 
 statement ok
 CREATE TABLE q AS SELECT * FROM sap_rfc_invoke('STFC_WRITE_TO_TCPIC',
@@ -91,6 +96,15 @@ SELECT DISTINCT unit_type, state
 FROM sap_rfc_unit_state((SELECT tid, unit_type, queue FROM t UNION ALL SELECT tid, unit_type, queue FROM q));
 ----
 bgrfc	confirmed
+
+# the scheduler runs the queued unit asynchronously, within seconds once it is up
+# (the first unit after a fresh provisioning can take a scheduler cycle, ~60 s)
+sleep 30 seconds
+
+query I
+SELECT count(*) FROM sap_read_table('TCPIC', FILTER=getvariable('marker_filter')) WHERE BUFFER LIKE '%\_q' ESCAPE '\';
+----
+1
 
 # --- classic units have no queryable state ------------------------------------
 
