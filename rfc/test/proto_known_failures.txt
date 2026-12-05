@@ -6,3 +6,7 @@
 # unchallenged. Remove a line as soon as its gap closes.
 #
 # See ERPL_PROTO_INTEGRATION_PLAN.md, Phase 6.
+
+# erpl#259: erpl-proto's shim refuses a qRFC queue name (RFC_NOT_SUPPORTED in
+# RfcCreateTransaction). Closed by the proto qRFC work in the same issue.
+sap_rfc_invoke_qrfc.test

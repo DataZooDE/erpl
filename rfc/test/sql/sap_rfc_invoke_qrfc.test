@@ -1,0 +1,99 @@
+# name: test/sql/rfc/sap_rfc_invoke_qrfc.test
+# description: qRFC units in sap_rfc_invoke are queued, deduplicated and executed once (erpl#259)
+# group: [rfc]
+
+# qRFC units go into a named inbound queue (TRFCQIN). SAP executes a queue when its
+# QIN scheduler (SMQR) has it registered, or when someone activates it; a4h has no
+# registration for our queue, so the test plays the scheduler with TRFC_QIN_ACTIVATE.
+# That also proves the units were queued rather than executed on submit.
+
+require erpl_rfc
+
+require-env ERPL_SAP_ASHOST
+
+require-env ERPL_SAP_SYSNR
+
+require-env ERPL_SAP_USER
+
+require-env ERPL_SAP_PASSWORD
+
+require-env ERPL_SAP_CLIENT
+
+require-env ERPL_SAP_LANG
+
+statement ok
+CREATE SECRET abap_trial (TYPE sap_rfc, ASHOST '${ERPL_SAP_ASHOST}', SYSNR '${ERPL_SAP_SYSNR}',
+                          CLIENT '${ERPL_SAP_CLIENT}', USER '${ERPL_SAP_USER}',
+                          PASSWD '${ERPL_SAP_PASSWORD}', LANG '${ERPL_SAP_LANG}');
+
+# a queue and a marker unique to this run (queue names are at most 24 characters)
+statement ok
+SET VARIABLE run = (epoch_ms(now()) % 10000000000)::VARCHAR;
+
+statement ok
+SET VARIABLE q = 'ZERPLQ' || getvariable('run');
+
+statement ok
+SET VARIABLE marker_filter = 'BUFFER LIKE ''erpl_qrfc_' || getvariable('run') || '%''';
+
+statement ok
+SET VARIABLE queue_filter = 'QNAME EQ ''' || getvariable('q') || '''';
+
+# --- two units into one queue: queued, not executed --------------------------
+
+query TT
+SELECT unit_type, status FROM sap_rfc_invoke('STFC_WRITE_TO_TCPIC',
+    {'TCPICDAT': [{'LINE': 'erpl_qrfc_' || getvariable('run') || '_1'}]}, unit := 'qrfc', queue := getvariable('q'));
+----
+qrfc	confirmed
+
+# the second one is submitted without confirming, and resent with its TID below
+statement ok
+CREATE TABLE second AS SELECT * FROM sap_rfc_invoke('STFC_WRITE_TO_TCPIC',
+    {'TCPICDAT': [{'LINE': 'erpl_qrfc_' || getvariable('run') || '_2'}]}, unit := 'qrfc', queue := getvariable('q'),
+    confirm := false);
+
+statement ok
+SET VARIABLE tid2 = (SELECT tid FROM second);
+
+query T
+SELECT status FROM sap_rfc_invoke('STFC_WRITE_TO_TCPIC',
+    {'TCPICDAT': [{'LINE': 'erpl_qrfc_' || getvariable('run') || '_2'}]}, unit := 'qrfc', queue := getvariable('q'),
+    confirm := false, tid := getvariable('tid2'));
+----
+submitted
+
+# two units waiting in the queue — the resend did not add a third
+query II
+SELECT count(*), count(*) FILTER (WHERE QSTATE = 'READY') FROM sap_read_table('TRFCQIN', FILTER=getvariable('queue_filter'));
+----
+2	2
+
+query I
+SELECT count(*) FROM sap_read_table('TCPIC', FILTER=getvariable('marker_filter'));
+----
+0
+
+query T
+SELECT status FROM sap_rfc_unit_confirm((SELECT tid, unit_type, queue FROM second));
+----
+confirmed
+
+# --- the scheduler's turn: each unit executes exactly once --------------------
+
+query TI
+SELECT ASTATE, EXELUW FROM sap_rfc_invoke('TRFC_QIN_ACTIVATE', {'QNAME': getvariable('q')});
+----
+FINISH	2
+
+query I
+SELECT count(*) FROM sap_read_table('TRFCQIN', FILTER=getvariable('queue_filter'));
+----
+0
+
+query T
+SELECT replace(BUFFER, 'erpl_qrfc_' || getvariable('run'), '') AS unit
+FROM sap_read_table('TCPIC', FILTER=getvariable('marker_filter')) ORDER BY unit;
+----
+_1
+_2
