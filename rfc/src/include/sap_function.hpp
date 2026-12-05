@@ -356,6 +356,10 @@ bool GetRfcStrictTypeCheck();
         // `ok_only` flags that mode; `ok_only_emitted` tracks the one row.
         bool ok_only = false;
         bool ok_only_emitted = false;
+        // A transactional unit call (sap_rfc_invoke(..., unit := ...)) returns no
+        // exports, only one row describing the unit: tid, unit_type, queue, status.
+        std::vector<Value> unit_row;
+        bool unit_row_emitted = false;
 
         std::vector<std::string> GetFieldNames();
         std::vector<std::string> GetResultNames();
