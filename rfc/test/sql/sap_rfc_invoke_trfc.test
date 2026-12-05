@@ -1,0 +1,90 @@
+# name: test/sql/rfc/sap_rfc_invoke_trfc.test
+# description: tRFC units in sap_rfc_invoke execute exactly once (erpl#259)
+# group: [rfc]
+
+# STFC_WRITE_TO_TCPIC writes each TCPICDAT line into table TCPIC, so counting a
+# marker unique to this run counts how often SAP executed the unit.
+
+require erpl_rfc
+
+require-env ERPL_SAP_ASHOST
+
+require-env ERPL_SAP_SYSNR
+
+require-env ERPL_SAP_USER
+
+require-env ERPL_SAP_PASSWORD
+
+require-env ERPL_SAP_CLIENT
+
+require-env ERPL_SAP_LANG
+
+statement ok
+CREATE SECRET abap_trial (TYPE sap_rfc, ASHOST '${ERPL_SAP_ASHOST}', SYSNR '${ERPL_SAP_SYSNR}',
+                          CLIENT '${ERPL_SAP_CLIENT}', USER '${ERPL_SAP_USER}',
+                          PASSWD '${ERPL_SAP_PASSWORD}', LANG '${ERPL_SAP_LANG}');
+
+# TCPIC-BUFFER is 40 characters; the marker stays well inside it.
+statement ok
+SET VARIABLE marker = 'erpl_trfc_' || epoch_ms(now())::VARCHAR;
+
+statement ok
+SET VARIABLE marker_filter = 'BUFFER LIKE ''' || getvariable('marker') || '%''';
+
+# --- a confirmed unit executes once ----------------------------------------
+
+query TTTT
+SELECT length(tid), unit_type, queue, status
+FROM sap_rfc_invoke('STFC_WRITE_TO_TCPIC', {'TCPICDAT': [{'LINE': getvariable('marker') || '_a'}]}, unit := 'trfc');
+----
+24	trfc	NULL	confirmed
+
+query I
+SELECT count(*) FROM sap_read_table('TCPIC', FILTER=getvariable('marker_filter')) WHERE BUFFER LIKE '%\_a' ESCAPE '\';
+----
+1
+
+# --- crash after submit: resend with the persisted TID, then confirm --------
+
+statement ok
+CREATE TABLE sent AS
+SELECT * FROM sap_rfc_invoke('STFC_WRITE_TO_TCPIC', {'TCPICDAT': [{'LINE': getvariable('marker') || '_b'}]},
+                             unit := 'trfc', confirm := false);
+
+query T
+SELECT status FROM sent;
+----
+submitted
+
+statement ok
+SET VARIABLE tid = (SELECT tid FROM sent);
+
+# the resend carries the same TID: SAP recognises it and does not execute again
+query TT
+SELECT tid = getvariable('tid'), status
+FROM sap_rfc_invoke('STFC_WRITE_TO_TCPIC', {'TCPICDAT': [{'LINE': getvariable('marker') || '_b'}]},
+                    unit := 'trfc', confirm := false, tid := getvariable('tid'));
+----
+true	submitted
+
+query I
+SELECT count(*) FROM sap_read_table('TCPIC', FILTER=getvariable('marker_filter')) WHERE BUFFER LIKE '%\_b' ESCAPE '\';
+----
+1
+
+# confirming releases the TID on the SAP side; the input is what the job persisted
+query TT
+SELECT tid = getvariable('tid'), status FROM sap_rfc_unit_confirm((SELECT tid, unit_type FROM sent));
+----
+true	confirmed
+
+# once confirmed SAP has forgotten the TID: the same TID now executes again.
+# This is why a job resends only units it has not confirmed.
+statement ok
+SELECT * FROM sap_rfc_invoke('STFC_WRITE_TO_TCPIC', {'TCPICDAT': [{'LINE': getvariable('marker') || '_b'}]},
+                             unit := 'trfc', tid := getvariable('tid'));
+
+query I
+SELECT count(*) FROM sap_read_table('TCPIC', FILTER=getvariable('marker_filter')) WHERE BUFFER LIKE '%\_b' ESCAPE '\';
+----
+2
