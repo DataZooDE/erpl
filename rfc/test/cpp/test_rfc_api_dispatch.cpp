@@ -47,6 +47,28 @@ TEST_CASE("The dispatch table covers a plausible entry-point set", "[rfc_api]") 
 	}
 }
 
+TEST_CASE("The dispatch table carries the transactional-unit entry points", "[rfc_api]") {
+	// sap_rfc_invoke(..., unit := 'trfc'|'qrfc'|'bgrfc') (erpl#259) needs the whole
+	// lifecycle of both families: classic tRFC/qRFC transactions and bgRFC units. A
+	// half-listed family links and then fails at the first unit call, so check all.
+	const auto names = EntryPointNames();
+	std::vector<std::string> missing;
+	for (const auto &expected :
+	     {"RfcGetTransactionID", "RfcCreateTransaction", "RfcInvokeInTransaction", "RfcSubmitTransaction",
+	      "RfcConfirmTransaction", "RfcConfirmTransactionID", "RfcDestroyTransaction", "RfcGetUnitID",
+	      "RfcCreateUnit", "RfcInvokeInUnit", "RfcSubmitUnit", "RfcConfirmUnit", "RfcGetUnitState", "RfcDestroyUnit"}) {
+		if (std::find(names.begin(), names.end(), expected) == names.end()) {
+			missing.push_back(expected);
+		}
+	}
+	std::string missing_list;
+	for (const auto &name : missing) {
+		missing_list += (missing_list.empty() ? "" : ", ") + name;
+	}
+	INFO("not in ERPL_RFC_API_ENTRY_POINTS: " << missing_list);
+	REQUIRE(missing.empty());
+}
+
 TEST_CASE("Every dispatch slot is filled after resolution", "[rfc_api]") {
 	// Resolves the default backend (nwrfc). A missing entry point throws during
 	// resolution rather than leaving a null slot, so reaching here at all is most of the
