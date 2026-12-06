@@ -23,6 +23,50 @@ LOAD erpl;
 
 ---
 
+## v2026.12.06 — Transactional RFC units: tRFC, qRFC and bgRFC from SQL
+
+SAP executes a **transactional unit** exactly once, so a resend after a timeout or a crash is safe. A synchronous
+`sap_rfc_invoke` cannot offer that. Sending IDocs into SAP is the typical use: `IDOC_INBOUND_ASYNCHRONOUS` in a
+tRFC or bgRFC unit, one unit per IDoc. All three unit types work on both RFC backends, SAP's NW RFC SDK and erpl-proto.
+
+### Added
+
+- **[rfc]** **`sap_rfc_invoke(fn, args, unit := 'trfc' | 'qrfc' | 'bgrfc')`** (#259, #260) ships the call as a
+  transactional unit and returns one row: `tid, unit_type, queue, status`. The other options:
+  - `queue` names a qRFC inbound queue, or makes a bgRFC unit type Q;
+  - `tid` resends under an ID the caller kept;
+  - `confirm := false` leaves the unit submitted, so its ID still guards a resend;
+  - `no_commit_check := true` lets a bgRFC module run `COMMIT WORK` itself. `IDOC_INBOUND_ASYNCHRONOUS` needs it.
+- **[rfc]** **`sap_rfc_invoke_units(TABLE rel, fn, unit := …)`** sends one unit per input row. Each row's columns
+  are the function's parameters; optional `tid` and `queue` columns resend a unit or choose its queue. This is the
+  bulk form, because `sap_rfc_invoke` only takes constant arguments.
+- **[rfc]** **`sap_rfc_unit_confirm`** confirms units sent with `confirm := false`. **`sap_rfc_unit_state`**
+  reports the SAP-side state of bgRFC units.
+
+Unit calls are refused inside `BEGIN … COMMIT`: a unit commits on its own and would not follow the DuckDB
+transaction's `COMMIT` or `ROLLBACK`. See *Transactional units* in `API_REFERENCE.md` and the
+`erpl-rfc-functions` skill.
+
+### Proto backend
+
+- **[rfc]** erpl-proto, with `SET erpl_rfc_backend = 'proto'`, now matches SAP's library on transactional units:
+  - a tRFC call larger than one `ARFC_DEST_SHIP` data row (about 1,800 bytes, so most IDocs) is split across
+    rows as SAP's library splits it, and the caller's session travels with it;
+  - qRFC units carry their inbound queue;
+  - bgRFC units carry tables.
+
+  Every transactional-unit test passes on both backends. On a4h, the FLIGHTBOOKING IDoc integration test sends
+  real bookings via tRFC and via bgRFC on each backend, and SAP posts them (IDoc status 53).
+- **[rfc]** **SNC logon works with any server SNC name.** erpl-proto assumed a fixed handshake header length,
+  so a server whose SNC name had another length failed with `record does not begin with SNCFRAME`.
+
+### Build & CI
+
+- **[rfc]** The invoke fuzz test asserts invariants rather than fixed values, and its hidden cases pass (#258).
+- **[all]** The `ape`, `bics` and `odp` submodule pins are those of v2026.11.25 again. A master-only commit had
+  rolled them back, which would have undone #244, #247, #248 and #249 in a release (#261, #262). Nothing in this
+  release changes them relative to v2026.11.25.
+
 ## v2026.11.25 — Packed fields of every length, unsigned INT1, UTCLONG, and a leaner proto backend
 
 A packed field of even length no longer fails `sap_read_table` (#255), and an audit of every DDIC type that #255
