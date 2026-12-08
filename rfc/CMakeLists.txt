@@ -35,7 +35,11 @@ add_erpl_proto_backend()
 # Disable posthog-telemetry's own tests - we use erpl's tests instead
 set(POSTHOG_BUILD_UNITTESTS_SAVED ${BUILD_UNITTESTS})
 set(BUILD_UNITTESTS OFF CACHE BOOL "" FORCE)
-add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../third_party/posthog-telemetry ${CMAKE_BINARY_DIR}/posthog-telemetry)
+# Guarded: when several extensions are linked into one binary (erpl-gateway), the first
+# one to add this shared subproject wins; adding it twice would be a CMake error.
+if(NOT TARGET posthog_telemetry)
+    add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../third_party/posthog-telemetry ${CMAKE_BINARY_DIR}/posthog-telemetry)
+endif()
 set(BUILD_UNITTESTS ${POSTHOG_BUILD_UNITTESTS_SAVED} CACHE BOOL "" FORCE)
 
 # Add DuckDB httplib includes to posthog_telemetry target (it needs httplib.hpp for HTTP requests)
@@ -122,6 +126,14 @@ endif()
 # headers are used at compile time. See src/sap_rfc_api.hpp.
 target_link_libraries(${EXTENSION_NAME} ${OPENSSL_LIBRARIES} posthog_telemetry ${CMAKE_DL_LIBS})
 target_link_libraries(${LOADABLE_EXTENSION_NAME} ${OPENSSL_LIBRARIES} posthog_telemetry ${CMAKE_DL_LIBS})
+
+if(ERPL_RFC_PROTO_LINKED)
+      # erpl-proto serves every Rfc* call from inside the binary; see sap_rfc_api.cpp.
+      foreach(erpl_target ${EXTENSION_NAME} ${LOADABLE_EXTENSION_NAME})
+            target_compile_definitions(${erpl_target} PUBLIC ERPL_RFC_PROTO_LINKED)
+            target_link_libraries(${erpl_target} ${ERPL_PROTO_LINKED_TARGET})
+      endforeach()
+endif()
 
 if(APPLE)
       # DuckDB 2.0's httplib reads the macOS keychain (CoreFoundation + Security).

@@ -171,6 +171,25 @@ sql_tests_bics_proto: debug_tests
 sql_tests_odp_proto: debug_tests
 	$(call RUN_SQL_TESTS,odp,$(SAP_COMMON_VARS),$(PROTO_BACKEND_VARS),proto,odp/test/proto_known_failures.txt)
 
+#### Linked leg: erpl-proto statically linked, no SAP SDK anywhere in the build
+# A separate tree (build/linked) built with ERPL_RFC_PROTO_LINKED=ON. It compiles against
+# erpl-proto's own sapnwrfc.h and links its staticlib, so there is no library to dlopen and
+# no SDK to download. This is the configuration erpl-gateway embeds.
+linked_tests:
+	mkdir -p ./build/linked/
+	cmake $(GENERATOR) $(BUILD_FLAGS) -DERPL_RFC_PROTO_LINKED=ON -DBUILD_UNITTESTS=ON -DCMAKE_BUILD_TYPE=Debug \
+		-S ./duckdb/ -B ./build/linked/
+	cmake --build ./build/linked/ --config Debug --target unittest
+
+sql_tests_rfc_linked: linked_tests
+	$(call RUN_SQL_TESTS,rfc,$(SAP_COMMON_VARS),,linked,rfc/test/proto_known_failures.txt)
+
+sql_tests_bics_linked: linked_tests
+	$(call RUN_SQL_TESTS,bics,$(SAP_COMMON_VARS),,linked,bics/test/proto_known_failures.txt)
+
+sql_tests_odp_linked: linked_tests
+	$(call RUN_SQL_TESTS,odp,$(SAP_COMMON_VARS),,linked,odp/test/proto_known_failures.txt)
+
 sql_tests_ape_proto: debug_tests
 	$(call RUN_SQL_TESTS,ape,$(SAP_COMMON_VARS),$(PROTO_BACKEND_VARS),proto,ape/test/proto_known_failures.txt)
 
