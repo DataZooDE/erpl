@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Regression tests for run_sql_tests.sh's own failure modes: a runner that reports green
+# without having run the tests is worse than no runner. No SAP system needed.
+set -uo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+RUNNER="$HERE/run_sql_tests.sh"
+fails=0
+check() { # check <description> <expected: zero|nonzero> <output-must-contain> -- <cmd...>
+	local desc="$1" want="$2" needle="$3"; shift 4
+	local out rc; out="$("$@" 2>&1)"; rc=$?
+	if { [[ $want == zero && $rc -ne 0 ]] || [[ $want == nonzero && $rc -eq 0 ]]; } || [[ "$out" != *"$needle"* ]]; then
+		echo "FAIL: $desc (rc=$rc)"; echo "$out" | tail -5 | sed 's/^/      /'; fails=$((fails + 1))
+	else
+		echo "ok:   $desc"
+	fi
+}
+
+# Real runs on the linked build, with no SAP environment: every SAP test then skips through
+# require-env, so these exercise the runner itself in seconds.
+NOSAP=(env -u ERPL_SAP_ASHOST -u ERPL_SAP_USER -u ERPL_SAP_PASSWORD)
+
+check "a --known-failures file that does not exist is an error, not an empty list" nonzero "known-failures file not found" \
+	-- "${NOSAP[@]}" "$RUNNER" rfc --backend linked --known-failures /nonexistent/known.txt --test-file sap_rfc_backend_linked.test
+
+check "a relative --known-failures path is resolved from the caller, not the suite dir" zero "known-failures: 0 entries" \
+	-- bash -c "cd '$HERE/..' && ${NOSAP[*]} '$RUNNER' rfc --backend linked --known-failures rfc/test/proto_known_failures.txt --test-file sap_rfc_backend_linked.test"
+
+check "a run reports how many test files it ran" zero "ran 1 of 1 test files" \
+	-- "${NOSAP[@]}" "$RUNNER" rfc --backend linked --test-file sap_rfc_backend_linked.test
+
+[[ $fails -eq 0 ]] && echo "all runner checks passed" || { echo "$fails runner check(s) failed"; exit 1; }
