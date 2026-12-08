@@ -4,6 +4,8 @@
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RUNNER="$HERE/run_sql_tests.sh"
+# Run the runner with the bash running these checks: on macOS the bash on PATH may be 3.2.
+RUN=("$BASH" "$RUNNER")
 fails=0
 check() { # check <description> <expected: zero|nonzero> <output-must-contain> -- <cmd...>
 	local desc="$1" want="$2" needle="$3"; shift 4
@@ -20,12 +22,12 @@ check() { # check <description> <expected: zero|nonzero> <output-must-contain> -
 NOSAP=(env -u ERPL_SAP_ASHOST -u ERPL_SAP_USER -u ERPL_SAP_PASSWORD)
 
 check "a --known-failures file that does not exist is an error, not an empty list" nonzero "known-failures file not found" \
-	-- "${NOSAP[@]}" "$RUNNER" rfc --backend linked --known-failures /nonexistent/known.txt --test-file sap_rfc_backend_linked.test
+	-- "${NOSAP[@]}" "${RUN[@]}" rfc --backend linked --known-failures /nonexistent/known.txt --test-file sap_rfc_backend_linked.test
 
 check "a relative --known-failures path is resolved from the caller, not the suite dir" zero "known-failures: 0 entries" \
-	-- bash -c "cd '$HERE/..' && ${NOSAP[*]} '$RUNNER' rfc --backend linked --known-failures rfc/test/proto_known_failures.txt --test-file sap_rfc_backend_linked.test"
+	-- "$BASH" -c "cd '$HERE/..' && ${NOSAP[*]} '$BASH' '$RUNNER' rfc --backend linked --known-failures rfc/test/proto_known_failures.txt --test-file sap_rfc_backend_linked.test"
 
 check "a run reports how many test files it ran" zero "ran 1 of 1 test files" \
-	-- "${NOSAP[@]}" "$RUNNER" rfc --backend linked --test-file sap_rfc_backend_linked.test
+	-- "${NOSAP[@]}" "${RUN[@]}" rfc --backend linked --test-file sap_rfc_backend_linked.test
 
 [[ $fails -eq 0 ]] && echo "all runner checks passed" || { echo "$fails runner check(s) failed"; exit 1; }
