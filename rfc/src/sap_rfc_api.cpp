@@ -167,6 +167,29 @@ RfcApi ResolveApi(const LibraryHandle &library) {
 	return api;
 }
 
+#ifdef ERPL_RFC_PROTO_LINKED
+// erpl-proto is linked into this binary (ERPL_RFC_PROTO_LINKED, used by erpl-gateway). The
+// table takes the addresses of its Rfc* functions directly: there is no library to open, no
+// symbol to look up, and the SAP SDK cannot be present in the same image -- both export the
+// same names, so a build that linked both would not link.
+RfcApi LinkedApi() {
+	RfcApi api {};
+#define ERPL_RFC_API_LINK_SLOT(name) api.name = &::name;
+	ERPL_RFC_API_ENTRY_POINTS(ERPL_RFC_API_LINK_SLOT)
+#undef ERPL_RFC_API_LINK_SLOT
+	return api;
+}
+
+constexpr const char *LINKED_DESCRIPTION = "proto (erpl-proto linked into this build)";
+
+[[noreturn]] void ThrowSdkNotLinked() {
+	throw InvalidInputException(
+	    "The 'nwrfc' RFC backend is not available: erpl-proto is linked into this build and is its only RFC "
+	    "backend, and SAP's NetWeaver RFC SDK is not part of it. Remove the erpl_rfc_backend setting (or the "
+	    "ERPL_RFC_BACKEND environment variable), or set it to 'proto'.");
+}
+#endif
+
 // The directory holding the binary this code is linked into: the erpl_rfc extension in a
 // released build, the duckdb executable in a statically linked debug build. The proto
 // shim is staged next to both, so one lookup covers both layouts.
@@ -270,6 +293,22 @@ const ResolvedBackend &Resolve() {
 	// this at load time instead would turn a missing SDK into a failure to load the
 	// extension at all, with no room for a diagnostic.
 	static ResolvedBackend resolved = [] {
+#ifdef ERPL_RFC_PROTO_LINKED
+		{
+			std::lock_guard<std::mutex> guard(SelectionLock());
+			const auto from_env = EnvironmentValue("ERPL_RFC_BACKEND");
+			const bool sdk_requested = g_backend_explicitly_requested
+			                               ? g_requested_backend == RfcBackend::NWRFC
+			                               : (!from_env.empty() && ParseBackendName(from_env) == RfcBackend::NWRFC);
+			if (sdk_requested) {
+				ThrowSdkNotLinked();
+			}
+			g_requested_backend = RfcBackend::PROTO;
+			g_backend_resolved = true;
+		}
+		ERPL_TRACE_INFO("RfcApi", StringUtil::Format("RFC backend: %s", LINKED_DESCRIPTION));
+		return ResolvedBackend {LinkedApi(), RfcBackend::PROTO, LINKED_DESCRIPTION};
+#else
 		RfcBackend backend;
 		string library_path;
 		{
@@ -303,6 +342,7 @@ const ResolvedBackend &Resolve() {
 
 		ERPL_TRACE_INFO("RfcApi", StringUtil::Format("RFC backend: %s", library.description));
 		return ResolvedBackend {std::move(api), backend, library.description};
+#endif
 	}();
 	return resolved;
 }
@@ -315,6 +355,11 @@ const char *RfcBackendName(RfcBackend backend) {
 
 void SetRfcBackend(const string &name) {
 	const auto requested = ParseBackendName(name);
+#ifdef ERPL_RFC_PROTO_LINKED
+	if (requested == RfcBackend::NWRFC) {
+		ThrowSdkNotLinked();
+	}
+#endif
 
 	std::lock_guard<std::mutex> guard(SelectionLock());
 	if (g_backend_resolved) {
@@ -334,6 +379,13 @@ void SetRfcBackend(const string &name) {
 }
 
 void SetRfcBackendLibraryPath(const string &path) {
+#ifdef ERPL_RFC_PROTO_LINKED
+	if (!path.empty()) {
+		throw InvalidInputException("erpl_rfc_backend_path has no effect in this build: erpl-proto is linked into it, "
+		                            "so there is no RFC library to load. Remove the setting.");
+	}
+	return;
+#endif
 	std::lock_guard<std::mutex> guard(SelectionLock());
 	// Deliberately does not report the loaded path here: reading it means calling
 	// Resolve(), which takes this same lock.

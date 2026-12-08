@@ -16,9 +16,43 @@ endfunction()
 
 #---------------------------------------------------------------------------------------
 
+# erpl-gateway and any other host that must ship a single binary build erpl with
+# ERPL_RFC_PROTO_LINKED=ON: erpl-proto's staticlib is linked in, its own sapnwrfc.h replaces
+# the SDK's, and SAP's NetWeaver RFC SDK is neither downloaded, compiled against, nor loaded.
+option(ERPL_RFC_PROTO_LINKED "Link erpl-proto statically as the only RFC backend (no SAP SDK)" OFF)
+
+# In a linked build no SAP library is searched for, linked or loaded. The compile-time header
+# (types and declarations only) is SAP's sapnwrfc.h when nwrfcsdk/<platform>/include has one --
+# erpl-proto is a drop-in for code compiled against it, which is how the dlopen backend runs
+# today -- and otherwise erpl-proto's own generated header. ERPL_RFC_HEADERS=sdk|proto forces one.
+set(ERPL_RFC_HEADERS "auto" CACHE STRING "Compile-time sapnwrfc.h for linked builds: auto, sdk or proto")
+macro(erpl_use_proto_headers_if_linked platform_dir)
+   if(ERPL_RFC_PROTO_LINKED)
+      get_filename_component(_erpl_sdk_home ${CMAKE_CURRENT_SOURCE_DIR}/../nwrfcsdk/${platform_dir} ABSOLUTE)
+      get_filename_component(_erpl_proto_home ${CMAKE_CURRENT_SOURCE_DIR}/../proto/crates/erpl-proto-nwrfc ABSOLUTE)
+      if(ERPL_RFC_HEADERS STREQUAL "sdk" OR
+         (ERPL_RFC_HEADERS STREQUAL "auto" AND EXISTS "${_erpl_sdk_home}/include/sapnwrfc.h"))
+         set(SAPNWRFC_HOME ${_erpl_sdk_home})
+      else()
+         set(SAPNWRFC_HOME ${_erpl_proto_home})
+      endif()
+      if(NOT EXISTS "${SAPNWRFC_HOME}/include/sapnwrfc.h")
+         message(FATAL_ERROR "ERPL_RFC_PROTO_LINKED=ON: no sapnwrfc.h at ${SAPNWRFC_HOME}/include "
+                             "(ERPL_RFC_HEADERS=${ERPL_RFC_HEADERS}).")
+      endif()
+      message(STATUS "erpl linked build: compile-time sapnwrfc.h from ${SAPNWRFC_HOME}/include")
+      set(SAPNWRFC_LIB_FILES "")
+      set(SAPNWRFC_HOME ${SAPNWRFC_HOME} PARENT_SCOPE)
+      set(SAPNWRFC_LIB_FILES "" PARENT_SCOPE)
+      return()
+   endif()
+endmacro()
+
 function(default_win32_libraries)
       set(OPENSSL_USE_STATIC_LIBS TRUE PARENT_SCOPE)
       find_package(OpenSSL REQUIRED)
+
+      erpl_use_proto_headers_if_linked(win)
 
       # Set SAPNWRFC_HOME and SAPNWRFC_LIB_FILES for use in the parent scope
       get_filename_component(SAPNWRFC_HOME ${CMAKE_CURRENT_SOURCE_DIR}/../nwrfcsdk/win ABSOLUTE)
@@ -73,6 +107,8 @@ function(default_linux_libraries)
    set(OPENSSL_USE_STATIC_LIBS TRUE PARENT_SCOPE)
    find_package(OpenSSL REQUIRED)
 
+   erpl_use_proto_headers_if_linked(linux)
+
    # Set SAPNWRFC_HOME and SAPNWRFC_LIB_FILES for use in the parent scope
    get_filename_component(SAPNWRFC_HOME ${CMAKE_CURRENT_SOURCE_DIR}/../nwrfcsdk/linux ABSOLUTE)
    #message(STATUS "SAPNWRFC_HOME: ${SAPNWRFC_HOME}")
@@ -107,6 +143,12 @@ function(default_osx_libraries)
    # Set variables for use in the parent scope
    set(OPENSSL_USE_STATIC_LIBS TRUE PARENT_SCOPE)
    find_package(OpenSSL REQUIRED)
+
+   if("${OSX_BUILD_ARCH}" STREQUAL "arm64")
+        erpl_use_proto_headers_if_linked(osx_arm)
+   else()
+        erpl_use_proto_headers_if_linked(osx_amd64)
+   endif()
 
    # Set SAPNWRFC_HOME and SAPNWRFC_LIB_FILES for use in the parent scope
    if("${OSX_BUILD_ARCH}" STREQUAL "arm64")
@@ -329,6 +371,9 @@ function(add_erpl_proto_backend)
 
     get_filename_component(proto_dir "${CMAKE_CURRENT_SOURCE_DIR}/../proto" ABSOLUTE)
     if(NOT EXISTS "${proto_dir}/Cargo.toml")
+        if(ERPL_RFC_PROTO_LINKED)
+            message(FATAL_ERROR "ERPL_RFC_PROTO_LINKED=ON but erpl-proto is not present at ${proto_dir}.")
+        endif()
         message(STATUS "erpl-proto not present at ${proto_dir} -- building with the nwrfc backend only")
         return()
     endif()
@@ -344,6 +389,40 @@ function(add_erpl_proto_backend)
     # A dedicated target directory: sharing the submodule's own `target/` would have this
     # build contend with cargo's lock against interactive work in erpl-proto.
     set(cargo_target_dir "${CMAKE_BINARY_DIR}/erpl-proto-target")
+
+    if(ERPL_RFC_PROTO_LINKED)
+        # Only the staticlib is produced (cargo rustc --crate-type), so no loadable copy of the
+        # shim exists anywhere in the build tree -- the linked test leg checks exactly that.
+        if(WIN32)
+            set(static_artifact "sapnwrfc.lib")
+            set(native_libs ws2_32 userenv ntdll bcrypt advapi32 kernel32 synchronization)
+        elseif(APPLE)
+            set(static_artifact "libsapnwrfc.a")
+            set(native_libs "-framework CoreFoundation" "-framework Security" System c m)
+        else()
+            set(static_artifact "libsapnwrfc.a")
+            set(native_libs pthread dl m rt util)
+        endif()
+        set(static_path "${cargo_target_dir}/release/${static_artifact}")
+        add_custom_target(erpl_proto_backend ALL
+            COMMAND ${CMAKE_COMMAND} -E env "CARGO_TARGET_DIR=${cargo_target_dir}"
+                    ${CARGO_EXECUTABLE} rustc --release --manifest-path "${proto_dir}/Cargo.toml"
+                    -p erpl-proto-nwrfc --features wsrfc --crate-type staticlib
+            BYPRODUCTS "${static_path}"
+            COMMENT "Building erpl-proto nwrfc ABI shim as a static library (linked RFC backend)"
+            VERBATIM)
+        if(NOT TARGET erpl_proto_nwrfc_static)
+            add_library(erpl_proto_nwrfc_static STATIC IMPORTED GLOBAL)
+            set_target_properties(erpl_proto_nwrfc_static PROPERTIES
+                IMPORTED_LOCATION "${static_path}"
+                INTERFACE_LINK_LIBRARIES "${native_libs}")
+            add_dependencies(erpl_proto_nwrfc_static erpl_proto_backend)
+        endif()
+        message(STATUS "erpl-proto backend linked statically: ${static_path}")
+        set(ERPL_PROTO_AVAILABLE TRUE PARENT_SCOPE)
+        set(ERPL_PROTO_LINKED_TARGET erpl_proto_nwrfc_static PARENT_SCOPE)
+        return()
+    endif()
 
     if(WIN32)
         set(cargo_artifact "sapnwrfc.dll")
