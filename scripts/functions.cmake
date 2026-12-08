@@ -21,24 +21,14 @@ endfunction()
 # the SDK's, and SAP's NetWeaver RFC SDK is neither downloaded, compiled against, nor loaded.
 option(ERPL_RFC_PROTO_LINKED "Link erpl-proto statically as the only RFC backend (no SAP SDK)" OFF)
 
-# In a linked build no SAP library is searched for, linked or loaded. The compile-time header
-# (types and declarations only) is SAP's sapnwrfc.h when nwrfcsdk/<platform>/include has one --
-# erpl-proto is a drop-in for code compiled against it, which is how the dlopen backend runs
-# today -- and otherwise erpl-proto's own generated header. ERPL_RFC_HEADERS=sdk|proto forces one.
-set(ERPL_RFC_HEADERS "auto" CACHE STRING "Compile-time sapnwrfc.h for linked builds: auto, sdk or proto")
-macro(erpl_use_proto_headers_if_linked platform_dir)
+# Linked builds (ERPL_RFC_PROTO_LINKED) compile against erpl-proto's own sapnwrfc.h, never SAP's:
+# what the binary is built from must not depend on whether an SAP SDK lies next to the sources.
+macro(erpl_use_proto_headers_if_linked)
    if(ERPL_RFC_PROTO_LINKED)
-      get_filename_component(_erpl_sdk_home ${CMAKE_CURRENT_SOURCE_DIR}/../nwrfcsdk/${platform_dir} ABSOLUTE)
-      get_filename_component(_erpl_proto_home ${CMAKE_CURRENT_SOURCE_DIR}/../proto/crates/erpl-proto-nwrfc ABSOLUTE)
-      if(ERPL_RFC_HEADERS STREQUAL "sdk" OR
-         (ERPL_RFC_HEADERS STREQUAL "auto" AND EXISTS "${_erpl_sdk_home}/include/sapnwrfc.h"))
-         set(SAPNWRFC_HOME ${_erpl_sdk_home})
-      else()
-         set(SAPNWRFC_HOME ${_erpl_proto_home})
-      endif()
+      get_filename_component(SAPNWRFC_HOME ${CMAKE_CURRENT_SOURCE_DIR}/../proto/crates/erpl-proto-nwrfc ABSOLUTE)
       if(NOT EXISTS "${SAPNWRFC_HOME}/include/sapnwrfc.h")
-         message(FATAL_ERROR "ERPL_RFC_PROTO_LINKED=ON: no sapnwrfc.h at ${SAPNWRFC_HOME}/include "
-                             "(ERPL_RFC_HEADERS=${ERPL_RFC_HEADERS}).")
+         message(FATAL_ERROR "ERPL_RFC_PROTO_LINKED=ON: erpl-proto's sapnwrfc.h is missing at "
+                             "${SAPNWRFC_HOME}/include. Run: git submodule update --init proto")
       endif()
       message(STATUS "erpl linked build: compile-time sapnwrfc.h from ${SAPNWRFC_HOME}/include")
       set(SAPNWRFC_LIB_FILES "")
@@ -52,7 +42,7 @@ function(default_win32_libraries)
       set(OPENSSL_USE_STATIC_LIBS TRUE PARENT_SCOPE)
       find_package(OpenSSL REQUIRED)
 
-      erpl_use_proto_headers_if_linked(win)
+      erpl_use_proto_headers_if_linked()
 
       # Set SAPNWRFC_HOME and SAPNWRFC_LIB_FILES for use in the parent scope
       get_filename_component(SAPNWRFC_HOME ${CMAKE_CURRENT_SOURCE_DIR}/../nwrfcsdk/win ABSOLUTE)
@@ -107,7 +97,7 @@ function(default_linux_libraries)
    set(OPENSSL_USE_STATIC_LIBS TRUE PARENT_SCOPE)
    find_package(OpenSSL REQUIRED)
 
-   erpl_use_proto_headers_if_linked(linux)
+   erpl_use_proto_headers_if_linked()
 
    # Set SAPNWRFC_HOME and SAPNWRFC_LIB_FILES for use in the parent scope
    get_filename_component(SAPNWRFC_HOME ${CMAKE_CURRENT_SOURCE_DIR}/../nwrfcsdk/linux ABSOLUTE)
@@ -144,11 +134,7 @@ function(default_osx_libraries)
    set(OPENSSL_USE_STATIC_LIBS TRUE PARENT_SCOPE)
    find_package(OpenSSL REQUIRED)
 
-   if("${OSX_BUILD_ARCH}" STREQUAL "arm64")
-        erpl_use_proto_headers_if_linked(osx_arm)
-   else()
-        erpl_use_proto_headers_if_linked(osx_amd64)
-   endif()
+   erpl_use_proto_headers_if_linked()
 
    # Set SAPNWRFC_HOME and SAPNWRFC_LIB_FILES for use in the parent scope
    if("${OSX_BUILD_ARCH}" STREQUAL "arm64")
