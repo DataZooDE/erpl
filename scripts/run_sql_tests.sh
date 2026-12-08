@@ -21,6 +21,8 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(dirname "$SCRIPT_DIR")"
 UNITTEST="$REPO_DIR/build/debug/test/unittest"
+# The linked leg (erpl-proto statically linked, ERPL_RFC_PROTO_LINKED=ON) has its own build tree.
+LINKED_BUILD_DIR="$REPO_DIR/build/linked"
 
 suite_dir=""
 backend="nwrfc"
@@ -29,7 +31,8 @@ test_file=""
 
 while [[ $# -gt 0 ]]; do
 	case "$1" in
-		--backend)        backend="$2"; shift 2 ;;
+		--backend)        backend="$2"; shift 2
+		                  [[ "$backend" == "linked" ]] && UNITTEST="$LINKED_BUILD_DIR/test/unittest" ;;
 		--known-failures) known_failures_file="$2"; shift 2 ;;
 		--test-file)      test_file="$2"; shift 2 ;;
 		*)                suite_dir="$1"; shift ;;
@@ -37,7 +40,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ -z "$suite_dir" ]]; then
-	echo "usage: run_sql_tests.sh <suite-dir> [--backend nwrfc|proto] [--known-failures <file>] [--test-file <name>]" >&2
+	echo "usage: run_sql_tests.sh <suite-dir> [--backend nwrfc|proto|linked] [--known-failures <file>] [--test-file <name>]" >&2
 	exit 2
 fi
 
@@ -60,6 +63,17 @@ if [[ "$backend" == "proto" ]]; then
 		exit 1
 	fi
 	export ERPL_RFC_BACKEND_PATH="$proto_lib"
+elif [[ "$backend" == "linked" ]]; then
+	# Nothing selects the backend and nothing may be loadable from disk: the run must be
+	# served by the erpl-proto code linked into the binary, or fail.
+	unset ERPL_RFC_BACKEND ERPL_RFC_BACKEND_PATH
+	stray="$(find "$LINKED_BUILD_DIR" -maxdepth 4 \( -name 'liberpl_proto_nwrfc*' -o -name 'erpl_proto_nwrfc*.dll' \
+		-o -name 'libsapnwrfc.so*' -o -name 'libsapnwrfc.dylib' -o -name 'sapnwrfc.dll' \) -print -quit)"
+	if [[ -n "$stray" ]]; then
+		echo "ERROR: linked leg found a loadable RFC library in the build tree: $stray" >&2
+		exit 1
+	fi
+	export ERPL_RFC_EXPECT_LINKED=1
 else
 	export ERPL_RFC_BACKEND=nwrfc
 fi
