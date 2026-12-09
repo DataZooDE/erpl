@@ -21,16 +21,28 @@ endfunction()
 # the SDK's, and SAP's NetWeaver RFC SDK is neither downloaded, compiled against, nor loaded.
 option(ERPL_RFC_PROTO_LINKED "Link erpl-proto statically as the only RFC backend (no SAP SDK)" OFF)
 
-# Linked builds (ERPL_RFC_PROTO_LINKED) compile against erpl-proto's own sapnwrfc.h, never SAP's:
-# what the binary is built from must not depend on whether an SAP SDK lies next to the sources.
+# Hosts that ship erpl as LOADABLE extensions without the SDK build with ERPL_RFC_PROTO_ONLY=ON:
+# same headers as the linked build, but erpl-proto's shim stays a separate shared library
+# (liberpl_proto_nwrfc), staged next to the build and opened at runtime by absolute path
+# (erpl_rfc_backend_path). Its path is published as the ERPL_PROTO_BACKEND_LIB global property
+# and as the same property on the erpl_proto_backend target. 'proto' is the only backend.
+option(ERPL_RFC_PROTO_ONLY "Build with erpl-proto's shim as a shared library as the only RFC backend (no SAP SDK)" OFF)
+if(ERPL_RFC_PROTO_LINKED AND ERPL_RFC_PROTO_ONLY)
+   message(FATAL_ERROR "ERPL_RFC_PROTO_LINKED and ERPL_RFC_PROTO_ONLY are mutually exclusive: the first links "
+                       "erpl-proto into erpl_rfc, the second loads it as a separate library. Set one.")
+endif()
+
+# Builds without the SDK (ERPL_RFC_PROTO_LINKED, ERPL_RFC_PROTO_ONLY) compile against erpl-proto's
+# own sapnwrfc.h, never SAP's: what the binary is built from must not depend on whether an SAP SDK
+# lies next to the sources.
 macro(erpl_use_proto_headers_if_linked)
-   if(ERPL_RFC_PROTO_LINKED)
+   if(ERPL_RFC_PROTO_LINKED OR ERPL_RFC_PROTO_ONLY)
       get_filename_component(SAPNWRFC_HOME ${CMAKE_CURRENT_SOURCE_DIR}/../proto/crates/erpl-proto-nwrfc ABSOLUTE)
       if(NOT EXISTS "${SAPNWRFC_HOME}/include/sapnwrfc.h")
-         message(FATAL_ERROR "ERPL_RFC_PROTO_LINKED=ON: erpl-proto's sapnwrfc.h is missing at "
+         message(FATAL_ERROR "ERPL_RFC_PROTO_LINKED/ERPL_RFC_PROTO_ONLY: erpl-proto's sapnwrfc.h is missing at "
                              "${SAPNWRFC_HOME}/include. Run: git submodule update --init proto")
       endif()
-      message(STATUS "erpl linked build: compile-time sapnwrfc.h from ${SAPNWRFC_HOME}/include")
+      message(STATUS "erpl build without the SAP SDK: compile-time sapnwrfc.h from ${SAPNWRFC_HOME}/include")
       set(SAPNWRFC_LIB_FILES "")
       set(SAPNWRFC_HOME ${SAPNWRFC_HOME} PARENT_SCOPE)
       set(SAPNWRFC_LIB_FILES "" PARENT_SCOPE)
@@ -357,15 +369,17 @@ function(add_erpl_proto_backend)
 
     get_filename_component(proto_dir "${CMAKE_CURRENT_SOURCE_DIR}/../proto" ABSOLUTE)
     if(NOT EXISTS "${proto_dir}/Cargo.toml")
-        if(ERPL_RFC_PROTO_LINKED)
-            message(FATAL_ERROR "ERPL_RFC_PROTO_LINKED=ON but erpl-proto is not present at ${proto_dir}.")
+        if(ERPL_RFC_PROTO_LINKED OR ERPL_RFC_PROTO_ONLY)
+            message(FATAL_ERROR "ERPL_RFC_PROTO_LINKED/ERPL_RFC_PROTO_ONLY is ON but erpl-proto is not present at ${proto_dir}.")
         endif()
         message(STATUS "erpl-proto not present at ${proto_dir} -- building with the nwrfc backend only")
         return()
     endif()
 
     find_program(CARGO_EXECUTABLE cargo)
-    if(NOT CARGO_EXECUTABLE)
+    if(NOT CARGO_EXECUTABLE AND (ERPL_RFC_PROTO_LINKED OR ERPL_RFC_PROTO_ONLY))
+        message(FATAL_ERROR "erpl-proto is the only RFC backend of this build, but `cargo` was not found.")
+    elseif(NOT CARGO_EXECUTABLE)
         message(WARNING
             "erpl-proto is present at ${proto_dir} but `cargo` was not found, so the proto "
             "backend will not be built. Install a Rust toolchain, or remove the submodule.")
@@ -456,6 +470,12 @@ function(add_erpl_proto_backend)
         BYPRODUCTS "${staged_path}"
         COMMENT "Building erpl-proto nwrfc ABI shim (${staged_name})"
         VERBATIM)
+
+    # For a parent project (erpl-gateway) that ships the shim next to the loadables: readable
+    # after configure as get_property(... GLOBAL PROPERTY ERPL_PROTO_BACKEND_LIB) or
+    # get_target_property(... erpl_proto_backend ERPL_PROTO_BACKEND_LIB).
+    set_property(TARGET erpl_proto_backend PROPERTY ERPL_PROTO_BACKEND_LIB "${staged_path}")
+    set_property(GLOBAL PROPERTY ERPL_PROTO_BACKEND_LIB "${staged_path}")
 
     message(STATUS "erpl-proto backend enabled: ${staged_path}")
     set(ERPL_PROTO_AVAILABLE TRUE PARENT_SCOPE)

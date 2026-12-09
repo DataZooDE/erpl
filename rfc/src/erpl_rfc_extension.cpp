@@ -286,7 +286,7 @@ namespace duckdb {
             "process once resolved.  Also settable with the ERPL_RFC_BACKEND environment "
             "variable, which an explicit SET overrides.",
             LogicalType::VARCHAR,
-            Value("nwrfc"),
+            Value(RfcBackendName(DefaultRfcBackend())),
             OnRfcBackend);
 
         config.AddExtensionOption(
