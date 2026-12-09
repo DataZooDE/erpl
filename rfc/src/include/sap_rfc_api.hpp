@@ -133,6 +133,10 @@ enum class RfcBackend : uint8_t {
 
 const char *RfcBackendName(RfcBackend backend);
 
+// The backend used when nothing selects one: 'proto' in builds without the SDK
+// (ERPL_RFC_PROTO_LINKED, ERPL_RFC_PROTO_ONLY), 'nwrfc' otherwise.
+RfcBackend DefaultRfcBackend();
+
 // Selects the backend, by the name RfcBackendName returns. Backed by the
 // erpl_rfc_backend setting and the ERPL_RFC_BACKEND environment variable.
 //

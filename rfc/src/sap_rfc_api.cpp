@@ -78,7 +78,15 @@ string LastLibraryError() {
 
 void *OpenLibrary(const string &path) {
 #ifdef _WIN32
-	return reinterpret_cast<void *>(LoadLibraryA(path.c_str()));
+	// DuckDB settings (erpl_rfc_backend_path) are UTF-8; LoadLibraryA would read them in the ANSI
+	// code page and miss a library under a non-ASCII directory. Convert and use the wide API.
+	const int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.c_str(), -1, nullptr, 0);
+	if (n <= 0) {
+		return reinterpret_cast<void *>(LoadLibraryA(path.c_str()));
+	}
+	std::wstring wide(static_cast<size_t>(n), L'\0');
+	MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.c_str(), -1, &wide[0], n);
+	return reinterpret_cast<void *>(LoadLibraryW(wide.c_str()));
 #else
 	// RTLD_LOCAL is the load-bearing flag. The SDK and the erpl-proto shim export the
 	// same symbol names, so a library brought in with RTLD_GLOBAL would interpose on
@@ -190,6 +198,28 @@ constexpr const char *LINKED_DESCRIPTION = "proto (erpl-proto linked into this b
 }
 #endif
 
+#ifdef ERPL_RFC_PROTO_ONLY
+// Built with ERPL_RFC_PROTO_ONLY (erpl-gateway's loadable extensions): compiled against
+// erpl-proto's sapnwrfc.h, with erpl-proto's shim -- a separate library, opened below like any
+// other backend -- as the only backend. Nothing in the build can serve 'nwrfc', so asking for
+// it is refused up front instead of failing later on a library that is not there.
+[[noreturn]] void ThrowSdkNotBuilt() {
+	throw InvalidInputException(
+	    "The 'nwrfc' RFC backend is not available: erpl-proto is the only RFC backend of this build, and SAP's "
+	    "NetWeaver RFC SDK is not part of this build. Remove the erpl_rfc_backend setting (or the ERPL_RFC_BACKEND "
+	    "environment variable), or set it to 'proto'; erpl_rfc_backend_path (or ERPL_RFC_BACKEND_PATH) names the "
+	    "erpl-proto library.");
+}
+#endif
+
+// What serves RFC calls when neither a SET nor ERPL_RFC_BACKEND chooses: proto in the builds
+// that have nothing else, the SDK otherwise.
+#if defined(ERPL_RFC_PROTO_LINKED) || defined(ERPL_RFC_PROTO_ONLY)
+constexpr RfcBackend DEFAULT_BACKEND = RfcBackend::PROTO;
+#else
+constexpr RfcBackend DEFAULT_BACKEND = RfcBackend::NWRFC;
+#endif
+
 // The directory holding the binary this code is linked into: the erpl_rfc extension in a
 // released build, the duckdb executable in a statically linked debug build. The proto
 // shim is staged next to both, so one lookup covers both layouts.
@@ -263,7 +293,7 @@ std::mutex &SelectionLock() {
 	return lock;
 }
 
-RfcBackend g_requested_backend = RfcBackend::NWRFC;
+RfcBackend g_requested_backend = DEFAULT_BACKEND;
 bool g_backend_explicitly_requested = false;
 string g_requested_library_path;
 bool g_backend_resolved = false;
@@ -318,13 +348,18 @@ const ResolvedBackend &Resolve() {
 			backend = g_backend_explicitly_requested ? g_requested_backend
 			                                         : [] {
 				                                           const auto from_env = EnvironmentValue("ERPL_RFC_BACKEND");
-				                                           return from_env.empty() ? RfcBackend::NWRFC
+				                                           return from_env.empty() ? DEFAULT_BACKEND
 				                                                                   : ParseBackendName(from_env);
 			                                           }();
 			library_path = g_requested_library_path.empty() ? EnvironmentValue("ERPL_RFC_BACKEND_PATH")
 			                                                : g_requested_library_path;
 		}
 
+#ifdef ERPL_RFC_PROTO_ONLY
+		if (backend == RfcBackend::NWRFC) {
+			ThrowSdkNotBuilt();
+		}
+#endif
 		auto library = backend == RfcBackend::PROTO ? OpenProtoLibrary(library_path)
 		                                            : OpenNwRfcLibrary(library_path);
 		auto api = ResolveApi(library);
@@ -349,6 +384,10 @@ const ResolvedBackend &Resolve() {
 
 } // namespace
 
+RfcBackend DefaultRfcBackend() {
+	return DEFAULT_BACKEND;
+}
+
 const char *RfcBackendName(RfcBackend backend) {
 	return backend == RfcBackend::PROTO ? "proto" : "nwrfc";
 }
@@ -358,6 +397,10 @@ void SetRfcBackend(const string &name) {
 #ifdef ERPL_RFC_PROTO_LINKED
 	if (requested == RfcBackend::NWRFC) {
 		ThrowSdkNotLinked();
+	}
+#elif defined(ERPL_RFC_PROTO_ONLY)
+	if (requested == RfcBackend::NWRFC) {
+		ThrowSdkNotBuilt();
 	}
 #endif
 

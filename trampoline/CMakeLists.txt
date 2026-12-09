@@ -42,6 +42,9 @@ if(WIN32)
     # Add the SAP libraries as resources to the trampoline file, such that it can be extracted
     get_filename_component(SAPNWRFC_HOME ${CMAKE_CURRENT_SOURCE_DIR}/../nwrfcsdk/win ABSOLUTE)
     file(GLOB SAPNWRFC_DLL_FILES "${SAPNWRFC_HOME}/lib/*.dll")
+    if(ERPL_RFC_PROTO_ONLY)
+        set(SAPNWRFC_DLL_FILES "")  # proto-only: never embed an SDK, even if one lies in nwrfcsdk/
+    endif()
     foreach(DLL ${SAPNWRFC_DLL_FILES})
         get_filename_component(RC_PATH ${DLL} ABSOLUTE)
         get_filename_component(RC_NAME ${DLL} NAME_WE)
@@ -82,6 +85,9 @@ if(UNIX AND NOT APPLE)
     # Attach the SAP libraries as objects to the trampoline file, such that it can be extracted
     get_filename_component(SAPNWRFC_HOME ${CMAKE_CURRENT_SOURCE_DIR}/../nwrfcsdk/linux ABSOLUTE)
     file(GLOB SAPNWRFC_SO_FILES "${SAPNWRFC_HOME}/lib/*.so*")
+    if(ERPL_RFC_PROTO_ONLY)
+        set(SAPNWRFC_SO_FILES "")  # proto-only: never embed an SDK, even if one lies in nwrfcsdk/
+    endif()
     foreach(LIB ${SAPNWRFC_SO_FILES})
         get_filename_component(LIB_DIR ${LIB} DIRECTORY)
         get_filename_component(LIB_NAME ${LIB} NAME)
@@ -127,6 +133,9 @@ if(UNIX AND APPLE)
     endif()
 
     file(GLOB SAPNWRFC_DYLIB_FILES "${SAPNWRFC_HOME}/lib/*.dylib")
+    if(ERPL_RFC_PROTO_ONLY)
+        set(SAPNWRFC_DYLIB_FILES "")  # proto-only: never embed an SDK, even if one lies in nwrfcsdk/
+    endif()
     foreach(LIB ${SAPNWRFC_DYLIB_FILES})
         get_filename_component(LIB_DIR ${LIB} DIRECTORY)
         get_filename_component(LIB_NAME ${LIB} NAME)

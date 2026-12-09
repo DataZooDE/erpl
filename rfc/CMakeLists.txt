@@ -135,6 +135,13 @@ if(ERPL_RFC_PROTO_LINKED)
       endforeach()
 endif()
 
+if(ERPL_RFC_PROTO_ONLY)
+      # erpl-proto's shim, loaded at runtime, is the only backend; see sap_rfc_api.cpp.
+      foreach(erpl_target ${EXTENSION_NAME} ${LOADABLE_EXTENSION_NAME})
+            target_compile_definitions(${erpl_target} PUBLIC ERPL_RFC_PROTO_ONLY)
+      endforeach()
+endif()
+
 if(APPLE)
       # DuckDB 2.0's httplib reads the macOS keychain (CoreFoundation + Security).
       # posthog_telemetry is linked with the keyword signature in its own CMakeLists,
