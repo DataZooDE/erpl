@@ -2,7 +2,7 @@ PROJ_DIR := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 
 EXT_CONFIG=${PROJ_DIR}extension_config.cmake
 
-.PHONY: all clean format debug debug_tests cpp_tests_rfc cpp_tests_bics cpp_tests_odp cpp_tests_ape release pull update wasm_mvp wasm_eh wasm_threads sql_tests_rfc sql_tests_bics sql_tests_odp sql_tests_ape sql_tests_rfc_proto sql_tests_bics_proto sql_tests_odp_proto sql_tests_ape_proto sql_tests_all_backends delta_fixtures_odp delta_tests_odp ape_fixtures ape_delta_tests smoke_test smoke_test_musl check_skill_names check_skills
+.PHONY: all clean format debug debug_tests proto_only_release proto_only_tests cpp_tests_rfc cpp_tests_bics cpp_tests_odp cpp_tests_ape release pull update wasm_mvp wasm_eh wasm_threads sql_tests_rfc sql_tests_bics sql_tests_odp sql_tests_ape sql_tests_rfc_proto sql_tests_bics_proto sql_tests_odp_proto sql_tests_ape_proto sql_tests_all_backends delta_fixtures_odp delta_tests_odp ape_fixtures ape_delta_tests smoke_test smoke_test_musl check_skill_names check_skills
 
 # Test file argument - if provided, run only that specific test
 TEST_FILE ?=
@@ -189,6 +189,21 @@ sql_tests_bics_linked: linked_tests
 
 sql_tests_odp_linked: linked_tests
 	$(call RUN_SQL_TESTS,odp,$(SAP_COMMON_VARS),,linked,odp/test/proto_known_failures.txt)
+
+#### Proto-only leg: loadable extensions, erpl-proto shim as a shared library, no SAP SDK
+# A separate tree (build/proto-only) built with ERPL_RFC_PROTO_ONLY=ON: release loadables of
+# the four sub-extensions compiled against erpl-proto's own sapnwrfc.h, with the shim staged
+# next to them as liberpl_proto_nwrfc. Loaded into a stock DuckDB, the host selects the shim
+# with erpl_rfc_backend_path. This is the configuration erpl-gateway ships as loadables.
+proto_only_release:
+	mkdir -p ./build/proto-only/
+	cmake -G Ninja $(BUILD_FLAGS) -DERPL_RFC_PROTO_ONLY=ON -DBUILD_UNITTESTS=OFF -DCMAKE_BUILD_TYPE=Release \
+		-S ./duckdb/ -B ./build/proto-only/
+	cmake --build ./build/proto-only/ --config Release --target erpl_rfc_loadable_extension \
+		erpl_bics_loadable_extension erpl_odp_loadable_extension erpl_ape_loadable_extension
+
+proto_only_tests: proto_only_release
+	$(SAP_COMMON_VARS) ./scripts/tests/test_proto_only_loadable.sh ./build/proto-only
 
 sql_tests_ape_proto: debug_tests
 	$(call RUN_SQL_TESTS,ape,$(SAP_COMMON_VARS),$(PROTO_BACKEND_VARS),proto,ape/test/proto_known_failures.txt)
