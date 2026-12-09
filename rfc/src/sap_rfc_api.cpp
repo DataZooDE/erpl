@@ -78,7 +78,15 @@ string LastLibraryError() {
 
 void *OpenLibrary(const string &path) {
 #ifdef _WIN32
-	return reinterpret_cast<void *>(LoadLibraryA(path.c_str()));
+	// DuckDB settings (erpl_rfc_backend_path) are UTF-8; LoadLibraryA would read them in the ANSI
+	// code page and miss a library under a non-ASCII directory. Convert and use the wide API.
+	const int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.c_str(), -1, nullptr, 0);
+	if (n <= 0) {
+		return reinterpret_cast<void *>(LoadLibraryA(path.c_str()));
+	}
+	std::wstring wide(static_cast<size_t>(n), L'\0');
+	MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.c_str(), -1, &wide[0], n);
+	return reinterpret_cast<void *>(LoadLibraryW(wide.c_str()));
 #else
 	// RTLD_LOCAL is the load-bearing flag. The SDK and the erpl-proto shim export the
 	// same symbol names, so a library brought in with RTLD_GLOBAL would interpose on
