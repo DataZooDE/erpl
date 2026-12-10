@@ -33,6 +33,7 @@ Pick by the object *and* by whether the load will recur.
 | SLT replication | `sap_odp_read_delta('<SLT context>', 'TABLE', 'my_pipeline')` | Yes | `sap_odp_show_contexts()` lists the SLT context | `erpl-odp-replication` |
 | BW **query** or cube *with* its business logic (variables, calculated key figures, hierarchies, BW authorizations) | `sap_bics_begin` → `sap_bics_rows`/`filter` → `sap_bics_result` | No — a query result is a snapshot | `sap_bics_show_queries`, `sap_bics_describe` | `erpl-bics-queries` |
 | BW modelling metadata, data flow, lineage, impact analysis | `sap_bics_meta_*`, `sap_bics_lineage_*`, `sap_bics_query_lineage` | — | `sap_bics_meta_providers` | `erpl-bics-metadata` |
+| IDocs: files from or for SAP's file port, IDoc-XML, sending IDocs into SAP, their status in EDIDC/EDIDS | the separate **erpl_idoc** extension | — | — | skills `erpl-idoc-*` of the erpl-idoc plugin: `/plugin marketplace add DataZooDE/erpl-idoc` → `/plugin install erpl-idoc@erpl-idoc` |
 
 ## How to tell what an object is
 
