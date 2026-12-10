@@ -140,6 +140,9 @@ SELECT * FROM sap_rfc_unit_confirm((SELECT tid, unit_type, queue FROM sent));
 - **A confirmed TID is forgotten**: a resend with it runs again. Resend only what you have not confirmed.
 - **`no_commit_check => true` for function modules that commit themselves** (bgRFC only).
   `IDOC_INBOUND_ASYNCHRONOUS` does: without it the unit fails with `SYSTEM_ILLEGAL_STATEMENT`.
+  For IDocs, the erpl_idoc extension builds the payload, sends it and reads the status back; its plugin's
+  `erpl-idoc-send-and-monitor` covers that (`/plugin marketplace add DataZooDE/erpl-idoc` →
+  `/plugin install erpl-idoc@erpl-idoc`).
 - **Queued units need the SAP side configured.** qRFC runs when the queue is registered in SMQR; bgRFC with
   `queue` (type Q) needs an inbound destination owning the queue prefix in SBGRFCCONF. `trfc` and bgRFC
   without a queue (type T) run on submit and need nothing.
