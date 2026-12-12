@@ -38,6 +38,11 @@ SELECT ok FROM sap_rfc_invoke('RFC_PING', secret='with_deadlines');
 ----
 true
 
+# Each secret is dropped after use: a run that shares one database (erpl-gateway runs these files in one
+# session) must not find it by the default lookup.
+statement ok
+DROP SECRET with_deadlines;
+
 # A deadline that is not a positive number is refused before any network access (no logon is
 # made, so the real user's failed-logon counter cannot move).
 statement ok
@@ -56,6 +61,9 @@ statement error
 SELECT ok FROM sap_rfc_invoke('RFC_PING', secret='bad_deadline');
 ----
 erpl_io_timeout must be a positive number of seconds
+
+statement ok
+DROP SECRET bad_deadline;
 
 # Message-server logon: ERPL_SAP_MSHOST is where the message server listens (for the A4H trial its
 # container's bridge address, port 3601); its nominee's name does not resolve from outside the
@@ -79,3 +87,6 @@ query I
 SELECT trim(RFCSI_EXPORT.RFCSYSID) FROM sap_rfc_invoke('RFC_SYSTEM_INFO', secret='via_message_server');
 ----
 A4H
+
+statement ok
+DROP SECRET via_message_server;
