@@ -514,6 +514,13 @@ jobs:
           git -C extension-ci-tools fetch --depth=1 https://github.com/duckdb/extension-ci-tools.git "${{ inputs.ci_tools_version }}"
           git -C extension-ci-tools checkout FETCH_HEAD
 
+      # ccache-action unpacks ccache with `unzip`, which the Windows runner image no longer ships (it did on
+      # 2026-12-10; on 2026-12-12 the step failed with "unzip: command not found").
+      - name: Provide unzip for the ccache action
+        shell: pwsh
+        run: |
+          if (-not (Get-Command unzip -ErrorAction SilentlyContinue)) { choco install unzip -y --no-progress }
+
       - name: Setup Ccache
         uses: hendrikmuhs/ccache-action@main
         with:
