@@ -86,6 +86,10 @@ namespace duckdb
             {"codepage",        &RfcAuthParams::codepage,        false},
             {"trace",           &RfcAuthParams::trace,           false},
             {"dest",            &RfcAuthParams::dest,            false},
+            // erpl-proto's own parameters (its nwrfc shim reads them; see proto/docs/spec).
+            {"erpl_mshost_override", &RfcAuthParams::erpl_mshost_override, false},
+            {"erpl_connect_timeout", &RfcAuthParams::erpl_connect_timeout, false},
+            {"erpl_io_timeout",      &RfcAuthParams::erpl_io_timeout,      false},
         };
         return definitions;
     }
