@@ -1,0 +1,81 @@
+# name: test/sql/sap_rfc_proto_logon_params.test
+# description: erpl-proto's own logon parameters through the sap_rfc secret: socket deadlines and a
+#              message-server logon whose nominee is dialled at an override address
+# group: [rfc]
+
+require erpl_rfc
+
+require-env ERPL_RFC_BACKEND proto
+
+require-env ERPL_SAP_ASHOST
+
+require-env ERPL_SAP_SYSNR
+
+require-env ERPL_SAP_USER
+
+require-env ERPL_SAP_PASSWORD
+
+require-env ERPL_SAP_CLIENT
+
+require-env ERPL_SAP_LANG
+
+# Deadlines in seconds: a working logon with both set.
+statement ok
+CREATE SECRET with_deadlines (
+    TYPE sap_rfc,
+    ASHOST '${ERPL_SAP_ASHOST}',
+    SYSNR '${ERPL_SAP_SYSNR}',
+    CLIENT '${ERPL_SAP_CLIENT}',
+    USER '${ERPL_SAP_USER}',
+    PASSWD '${ERPL_SAP_PASSWORD}',
+    LANG '${ERPL_SAP_LANG}',
+    ERPL_CONNECT_TIMEOUT '10',
+    ERPL_IO_TIMEOUT '60'
+);
+
+query I
+SELECT ok FROM sap_rfc_invoke('RFC_PING', secret='with_deadlines');
+----
+true
+
+# A deadline that is not a positive number is refused before any network access (no logon is
+# made, so the real user's failed-logon counter cannot move).
+statement ok
+CREATE SECRET bad_deadline (
+    TYPE sap_rfc,
+    ASHOST '${ERPL_SAP_ASHOST}',
+    SYSNR '${ERPL_SAP_SYSNR}',
+    CLIENT '${ERPL_SAP_CLIENT}',
+    USER 'GWNOSUCHUSER',
+    PASSWD 'x',
+    LANG '${ERPL_SAP_LANG}',
+    ERPL_IO_TIMEOUT 'soon'
+);
+
+statement error
+SELECT ok FROM sap_rfc_invoke('RFC_PING', secret='bad_deadline');
+----
+erpl_io_timeout must be a positive number of seconds
+
+# Message-server logon: ERPL_SAP_MSHOST is where the message server listens (for the A4H trial its
+# container's bridge address, port 3601); its nominee's name does not resolve from outside the
+# container, so the override dials the same address.
+require-env ERPL_SAP_MSHOST
+
+statement ok
+CREATE SECRET via_message_server (
+    TYPE sap_rfc,
+    MSHOST '${ERPL_SAP_MSHOST}',
+    MSSERV '3601',
+    GROUP 'PUBLIC',
+    ERPL_MSHOST_OVERRIDE '${ERPL_SAP_MSHOST}',
+    CLIENT '${ERPL_SAP_CLIENT}',
+    USER '${ERPL_SAP_USER}',
+    PASSWD '${ERPL_SAP_PASSWORD}',
+    LANG '${ERPL_SAP_LANG}'
+);
+
+query I
+SELECT trim(RFCSI_EXPORT.RFCSYSID) FROM sap_rfc_invoke('RFC_SYSTEM_INFO', secret='via_message_server');
+----
+A4H

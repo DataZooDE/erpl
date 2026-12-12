@@ -175,6 +175,13 @@ namespace duckdb
 		string trace;
 		string dest;
 
+		// erpl-proto only (ignored by SAP's SDK backend): the host to dial instead of the application
+		// server a message server nominates (for a nominee whose name does not resolve here, as in a
+		// container or behind NAT), and socket deadlines in seconds for the logon and for each call.
+		string erpl_mshost_override;
+		string erpl_connect_timeout;
+		string erpl_io_timeout;
+
 		static RfcAuthParams FromContext(ClientContext &context, const string &secret_name = SAP_SECRET_DEFAULT_PATH);
 		string ToString();
 		std::shared_ptr<RfcConnection> Connect();

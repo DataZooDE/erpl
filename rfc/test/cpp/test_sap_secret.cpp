@@ -93,6 +93,23 @@ TEST_CASE("The secret exposes the connection parameters issue #98 asks for", "[e
 	}
 }
 
+TEST_CASE("The secret passes erpl-proto's own parameters through", "[erpl_rfc][sap_secret]") {
+	// erpl-proto's nwrfc shim reads these (message-server nominee override, socket deadlines);
+	// without them in the secret a load-balanced logon to a containerised system cannot be made and
+	// a call that never returns has no deadline.
+	const auto &names = SapSecretAcceptedKeys();
+	for (const char *expected : {"erpl_mshost_override", "erpl_connect_timeout", "erpl_io_timeout"}) {
+		INFO("missing parameter: " << expected);
+		REQUIRE(std::find(names.begin(), names.end(), string(expected)) != names.end());
+	}
+	auto auth_params = ConvertSecretToAuthParams(
+	    MakeSecret({{"mshost", "10.0.0.3"}, {"erpl_mshost_override", "10.0.0.3"}, {"erpl_io_timeout", "30"}}));
+	auto params = auth_params.BuildConnectionParams();
+	REQUIRE(params.size() == 3);
+	REQUIRE(params[IndexOf(params, "erpl_mshost_override").GetIndex()].second == "10.0.0.3");
+	REQUIRE(params[IndexOf(params, "erpl_io_timeout").GetIndex()].second == "30");
+}
+
 TEST_CASE("Unset parameters are not passed to RfcOpenConnection", "[erpl_rfc][sap_secret]") {
 	// The SDK treats an empty value as "explicitly empty" for some parameters,
 	// so anything the user did not set must be omitted entirely.
