@@ -1,0 +1,94 @@
+# name: test/sql/sap_read_table_row_alignment.test
+# description: every row's columns come from the same SAP row, even when the column reads disagree on order
+# group: [rfc]
+
+# sap_read_table reads each projected column in its own RFC call and zips the results by
+# position. Position is the same row only if every call returns the same rows in the same
+# order -- not so for a reader without GET_SORTED, nor while another session changes the
+# table. Then values of different rows were stitched together, silently.
+#
+# Fixture (scripts/sap/provision.d/52-read-table-align.sh): ZERPL_ALIGN holds 5000 rows
+# whose values spell their key (VAL_A = 'A' || K, VAL_B = 'B' || K). The reader
+# Z_ERPL_READ_TABLE_SHUFFLED is RFC_READ_TABLE, except that a read asking for VAL_B gets
+# each page in reverse order -- the disagreement, made deterministic.
+
+require erpl_rfc
+
+require-env ERPL_SAP_ASHOST
+
+require-env ERPL_SAP_SYSNR
+
+require-env ERPL_SAP_USER
+
+require-env ERPL_SAP_PASSWORD
+
+require-env ERPL_SAP_CLIENT
+
+require-env ERPL_SAP_LANG
+
+statement ok
+CREATE SECRET abap_trial (TYPE sap_rfc, ASHOST '${ERPL_SAP_ASHOST}', SYSNR '${ERPL_SAP_SYSNR}',
+                          CLIENT '${ERPL_SAP_CLIENT}', USER '${ERPL_SAP_USER}',
+                          PASSWD '${ERPL_SAP_PASSWORD}', LANG '${ERPL_SAP_LANG}');
+
+# --- the reader really disagrees: VAL_B alone comes back reversed per page ----------
+
+query T
+SELECT VAL_B FROM sap_read_table('ZERPL_ALIGN', COLUMNS = ['VAL_B'],
+                                 read_table_function = 'Z_ERPL_READ_TABLE_SHUFFLED') LIMIT 1;
+----
+B002048
+
+# --- several columns: every row is one SAP row ---------------------------------------
+
+query II
+SELECT count(*), count(*) FILTER (WHERE VAL_A <> 'A' || K OR VAL_B <> 'B' || K)
+FROM (SELECT K, VAL_A, VAL_B
+      FROM sap_read_table('ZERPL_ALIGN', read_table_function = 'Z_ERPL_READ_TABLE_SHUFFLED'));
+----
+5000	0
+
+# the key need not be projected
+query II
+SELECT count(*), count(*) FILTER (WHERE VAL_A[2:] <> VAL_B[2:])
+FROM sap_read_table('ZERPL_ALIGN', COLUMNS = ['VAL_A', 'VAL_B'],
+                    read_table_function = 'Z_ERPL_READ_TABLE_SHUFFLED');
+----
+5000	0
+
+# a partitioned scan aligns each window the same way
+query II
+SELECT count(*), count(*) FILTER (WHERE VAL_A <> 'A' || K OR VAL_B <> 'B' || K)
+FROM (SELECT K, VAL_A, VAL_B
+      FROM sap_read_table('ZERPL_ALIGN', PARTITIONS = 3, read_table_function = 'Z_ERPL_READ_TABLE_SHUFFLED'));
+----
+5000	0
+
+# MAX_ROWS cuts the same rows in every column
+query II
+SELECT count(*), count(*) FILTER (WHERE VAL_A <> 'A' || K OR VAL_B <> 'B' || K)
+FROM (SELECT K, VAL_A, VAL_B
+      FROM sap_read_table('ZERPL_ALIGN', MAX_ROWS = 3000, read_table_function = 'Z_ERPL_READ_TABLE_SHUFFLED'));
+----
+3000	0
+
+# --- the standard reader returns exactly the same rows -------------------------------
+
+query I
+SELECT count(*) FROM (
+    (SELECT K, VAL_A, VAL_B FROM sap_read_table('ZERPL_ALIGN', read_table_function = 'Z_ERPL_READ_TABLE_SHUFFLED')
+     EXCEPT ALL
+     SELECT K, VAL_A, VAL_B FROM sap_read_table('ZERPL_ALIGN'))
+    UNION ALL
+    (SELECT K, VAL_A, VAL_B FROM sap_read_table('ZERPL_ALIGN')
+     EXCEPT ALL
+     SELECT K, VAL_A, VAL_B FROM sap_read_table('ZERPL_ALIGN', read_table_function = 'Z_ERPL_READ_TABLE_SHUFFLED'))
+);
+----
+0
+
+# and in key order, as before
+query T
+SELECT K FROM sap_read_table('ZERPL_ALIGN', COLUMNS = ['K', 'VAL_A']) LIMIT 1;
+----
+000001

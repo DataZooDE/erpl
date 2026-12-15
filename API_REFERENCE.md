@@ -101,6 +101,24 @@ SELECT * FROM sap_bics_show_cubes();
 
 Read data from an SAP table or CDS view. Supports projection pushdown, filter pushdown, and parallel reads.
 
+**Every row is one SAP row.** Each projected column is read in its own `RFC_READ_TABLE` call
+and the results are put side by side. When two or more columns are read, every call also
+carries the table's key fields (without the client): each batch is put into key order, and
+every chunk must carry the same keys in every column. If the table changes while it is being
+read, so that the calls return different rows, the query fails with "the table changed while
+it was being read". It never returns a row that mixes values from different SAP rows. Run it
+again. The cost is the key's width added to every column call and one extra pass per batch.
+This applies to readers with `RFC_READ_TABLE`'s fixed-width `DATA` layout: `RFC_READ_TABLE`
+itself and Z wrappers around it. Some reads are not covered and are still put side by side by
+position, as before:
+- tables without a key;
+- reads through `/SAPDS/RFC_READ_TABLE*` or another `TBLOUTxxxx`/`ET_DATA` reader. Their rows
+  are not padded to fixed offsets, and they have no `GET_SORTED`;
+- reads that include a `STRING`/`XSTRING` column;
+- reads where a column together with the key does not fit `DATA`'s 512 characters.
+
+A row-count mismatch between the column reads still fails the query in these cases too.
+
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `table_name` | VARCHAR | *required* | SAP table or CDS view name |
@@ -2737,6 +2755,8 @@ Two caveats worth knowing:
 - Windows are offsets into a server-side sort, not a snapshot. If the table is written
   while you read it, rows can shift between windows. That is true of an unpartitioned
   scan too — it also pages by offset — but partitioning makes it easier to observe.
+  The columns of one row always come from the same SAP row. A shift that makes the
+  column reads disagree fails the query rather than mixing rows (see `sap_read_table`).
 
 For a genuinely large extract, running several *processes* against SAP still scales
 better than any in-process approach, because SAP-side concurrency limits apply per

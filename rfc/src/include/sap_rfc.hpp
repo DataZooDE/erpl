@@ -110,6 +110,31 @@ namespace duckdb
 
 	inline constexpr const char *kDefaultReadTableDelimiter = "~";
 
+	// Row alignment across the per-column reads of one sap_read_table scan.
+	//
+	// sap_read_table reads every projected column in its own RFC call and zips the
+	// results by position. Position is the same row in every call only if every call
+	// returns the same rows in the same order -- not guaranteed by a reader without
+	// GET_SORTED (HANA returns rows in any order), nor when the table changes between
+	// the calls (another session inserting, deleting or updating rows). So when two or
+	// more columns are read, every call also asks for the table's key fields; each
+	// batch is put into key order, and every output chunk must carry the same keys in
+	// every column before it is emitted. A disagreement fails the scan; it never
+	// stitches values of different rows together.
+	struct RfcReadRowAlignment {
+		// The permutation that puts `keys` into ascending order (stable). The identity
+		// -- and no sort -- when they already are, which is the GET_SORTED case.
+		static std::vector<unsigned int> KeyOrder(const std::vector<std::string> &keys);
+		// Index of the first row whose key differs, or DConstants::INVALID_INDEX when the
+		// two sequences are identical (sizes included).
+		static idx_t FirstMismatch(const std::vector<std::string> &a, const std::vector<std::string> &b);
+		// The error a scan raises when its column reads disagree.
+		static std::string MismatchMessage(const std::string &table_name, idx_t row,
+		                                   const std::string &key_a, const std::string &key_b);
+		static std::string CardinalityMessage(const std::string &table_name, unsigned int rows_a,
+		                                      unsigned int rows_b);
+	};
+
 	std::string SanitizeForErrorMessage(const std::string &input, size_t max_len = 32);
 	void ValidateReadTableFunctionName(const std::string &name);
 	std::string NormalizeAndValidateReadTableFunctionName(const std::string &input);
@@ -202,6 +227,16 @@ namespace duckdb
 
 			std::vector<std::string> GetRfcColumnNames();
 			duckdb::vector<Value> GetRfcColumnName(unsigned int column_idx);
+			// The FIELDS of one column's read: the column, then -- when `with_keys` --
+			// the key fields the rows are aligned by (the column itself only once).
+			duckdb::vector<Value> GetRfcReadFields(unsigned int column_idx, bool with_keys);
+			// Whether this execution's column reads carry the key fields and are aligned by
+			// them (see RfcReadRowAlignment and ActivateColumns): all or none of the columns.
+			bool AlignsRows() const { return align_rows; }
+			const std::vector<std::string> &GetAlignKeyFields() const { return align_key_fields; }
+			// Fails the scan if the active, key-aligned machines' last chunks do not
+			// carry the same keys in the same order.
+			void VerifyRowAlignment(std::vector<RfcReadColumnStateMachine> &machines);
 			std::string GetProjectedColumnName(unsigned int projected_column_idx);
 			std::vector<LogicalType> GetReturnTypes();
 			RfcType GetColumnType(unsigned int column_idx);
@@ -283,6 +318,14 @@ namespace duckdb
 			std::mutex pinned_auth_lock;
 			std::vector<std::string> column_names;
 			std::vector<RfcType> column_types;
+			// Output width of each column (max of DDIC LENG and OUTPUTLEN).
+			std::vector<unsigned int> column_widths;
+			// The table's key fields without the client, and their summed width plus one
+			// delimiter each. Empty: the table has no key and rows cannot be aligned.
+			std::vector<std::string> align_key_fields;
+			unsigned int align_key_width = 0;
+			// Per execution (ActivateColumns): two or more data columns are read.
+			bool align_rows = false;
 			// Columns whose DDIC type is CLNT.  RFC_READ_TABLE's OPTIONS parser rejects
 			// any clause naming the client field, so these are never pushed.
 			std::set<std::string> client_columns;
@@ -414,6 +457,10 @@ namespace duckdb
 			void SetRowIdColumnId();
 			unsigned int GetCardinality();
 			unsigned int GetTotalRows() const { return total_rows; }
+			// Whether the current batch was read with the key fields, and the keys of the
+			// rows the last step emitted (empty when not aligned).
+			bool IsRowAligned() const { return batch_aligned; }
+			const std::vector<std::string> &GetChunkKeys() const { return chunk_keys; }
 			unsigned int GetBatchCount();
 			unsigned int GetDesiredBatchSize();
 			std::string ToString();
@@ -546,6 +593,17 @@ namespace duckdb
 			// (e.g. "WA"), resolved per batch from the result-table metadata.
 			std::shared_ptr<RfcType> wa_field_type = nullptr;
 			std::string wa_field_name;
+			// Row alignment (RfcReadRowAlignment). When the batch was read with the key
+			// fields, the column's value and the keys are cut out of the row at the
+			// offsets the reader reported in FIELDS (in characters); batch_order puts the
+			// batch into key order and chunk_keys holds the keys of the rows emitted last.
+			bool batch_aligned = false;
+			unsigned int value_offset = 0;
+			unsigned int value_length = 0;
+			std::vector<std::pair<unsigned int, unsigned int>> key_slices;
+			std::vector<std::string> batch_keys;
+			std::vector<unsigned int> batch_order;
+			std::vector<std::string> chunk_keys;
 
 			std::mutex thread_lock;
 	};
@@ -596,6 +654,7 @@ namespace duckdb
 			// for streaming.  Returns the batch row count.  Handles the
 			// /TBLOUTxxxx size-bucket fallback used by /SAPDS RFC_READ_TABLE2.
 			unsigned int ResolveResultTable(std::shared_ptr<RfcInvocation> invocation, std::string data_path);
+			void ResolveRowAlignment(RFC_FUNCTION_HANDLE fh, unsigned int rows);
 
 			unsigned int LoadNextBatchToDuckDBColumn();
 			Value ParseCsvValue(const RfcType &rfc_type, const Value &orig) const;
