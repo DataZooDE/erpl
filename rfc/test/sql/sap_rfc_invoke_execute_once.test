@@ -1,0 +1,147 @@
+# name: test/sql/rfc/sap_rfc_invoke_execute_once.test
+# description: sap_rfc_invoke calls SAP once per execution, never on bind alone
+# group: [rfc]
+
+# DuckDB binds a statement without executing it (EXPLAIN, DESCRIBE, PREPARE) and binds
+# some statements more than once (a prepared statement's rebind, the DuckDB 2.0 CLI's
+# agent mode). A writing function module must run exactly once per execution: invoking
+# it while binding created two IDocs from one call.
+#
+# STFC_WRITE_TO_TCPIC writes each TCPICDAT line into table TCPIC, so counting a marker
+# unique to this run counts how often SAP executed the function.
+
+require erpl_rfc
+
+require-env ERPL_SAP_ASHOST
+
+require-env ERPL_SAP_SYSNR
+
+require-env ERPL_SAP_USER
+
+require-env ERPL_SAP_PASSWORD
+
+require-env ERPL_SAP_CLIENT
+
+require-env ERPL_SAP_LANG
+
+statement ok
+CREATE SECRET abap_trial (TYPE sap_rfc, ASHOST '${ERPL_SAP_ASHOST}', SYSNR '${ERPL_SAP_SYSNR}',
+                          CLIENT '${ERPL_SAP_CLIENT}', USER '${ERPL_SAP_USER}',
+                          PASSWD '${ERPL_SAP_PASSWORD}', LANG '${ERPL_SAP_LANG}');
+
+# TCPIC-BUFFER is 40 characters; the marker stays well inside it.
+statement ok
+SET VARIABLE marker = 'erpl_once_' || epoch_ms(now())::VARCHAR;
+
+statement ok
+SET VARIABLE marker_filter = 'BUFFER LIKE ''' || getvariable('marker') || '%''';
+
+# --- EXPLAIN and DESCRIBE bind and plan, they do not call ------------------
+
+statement ok
+EXPLAIN SELECT * FROM sap_rfc_invoke('STFC_WRITE_TO_TCPIC', {'TCPICDAT': [{'LINE': getvariable('marker') || '_e'}]});
+
+statement ok
+DESCRIBE SELECT * FROM sap_rfc_invoke('STFC_WRITE_TO_TCPIC', {'TCPICDAT': [{'LINE': getvariable('marker') || '_e'}]});
+
+statement ok
+EXPLAIN SELECT * FROM sap_rfc_invoke('STFC_WRITE_TO_TCPIC', {'TCPICDAT': [{'LINE': getvariable('marker') || '_e'}]},
+                                     unit := 'trfc');
+
+query I
+SELECT count(*) FROM sap_read_table('TCPIC', FILTER=getvariable('marker_filter')) WHERE BUFFER LIKE '%\_e' ESCAPE '\';
+----
+0
+
+# --- one statement, one call ------------------------------------------------
+
+statement ok
+SELECT * FROM sap_rfc_invoke('STFC_WRITE_TO_TCPIC', {'TCPICDAT': [{'LINE': getvariable('marker') || '_s'}]});
+
+query I
+SELECT count(*) FROM sap_read_table('TCPIC', FILTER=getvariable('marker_filter')) WHERE BUFFER LIKE '%\_s' ESCAPE '\';
+----
+1
+
+# --- PREPARE does not call; every EXECUTE calls exactly once ----------------
+
+statement ok
+PREPARE write_once AS
+SELECT * FROM sap_rfc_invoke('STFC_WRITE_TO_TCPIC', {'TCPICDAT': [{'LINE': getvariable('marker') || '_p'}]});
+
+query I
+SELECT count(*) FROM sap_read_table('TCPIC', FILTER=getvariable('marker_filter')) WHERE BUFFER LIKE '%\_p' ESCAPE '\';
+----
+0
+
+statement ok
+EXECUTE write_once;
+
+query I
+SELECT count(*) FROM sap_read_table('TCPIC', FILTER=getvariable('marker_filter')) WHERE BUFFER LIKE '%\_p' ESCAPE '\';
+----
+1
+
+statement ok
+EXECUTE write_once;
+
+query I
+SELECT count(*) FROM sap_read_table('TCPIC', FILTER=getvariable('marker_filter')) WHERE BUFFER LIKE '%\_p' ESCAPE '\';
+----
+2
+
+# --- the same for a transactional unit ---------------------------------------
+# Each execution also returns its own row: the result is per execution, not per bind.
+
+statement ok
+PREPARE unit_once AS
+SELECT count(*) FROM sap_rfc_invoke('STFC_WRITE_TO_TCPIC', {'TCPICDAT': [{'LINE': getvariable('marker') || '_u'}]},
+                                    unit := 'trfc');
+
+query I
+SELECT count(*) FROM sap_read_table('TCPIC', FILTER=getvariable('marker_filter')) WHERE BUFFER LIKE '%\_u' ESCAPE '\';
+----
+0
+
+query I
+EXECUTE unit_once;
+----
+1
+
+query I
+EXECUTE unit_once;
+----
+1
+
+query I
+SELECT count(*) FROM sap_read_table('TCPIC', FILTER=getvariable('marker_filter')) WHERE BUFFER LIKE '%\_u' ESCAPE '\';
+----
+2
+
+# --- re-executed reads return their rows every time --------------------------
+
+statement ok
+PREPARE info AS SELECT count(*) FROM sap_rfc_invoke('RFC_SYSTEM_INFO', path := '/RFCSI_EXPORT');
+
+query I
+EXECUTE info;
+----
+1
+
+query I
+EXECUTE info;
+----
+1
+
+statement ok
+PREPARE ping AS SELECT count(*) FROM sap_rfc_invoke('RFC_PING');
+
+query I
+EXECUTE ping;
+----
+1
+
+query I
+EXECUTE ping;
+----
+1

@@ -23,8 +23,9 @@ scalar columns, structures as STRUCT, tables as LIST of STRUCT. `path` turns one
 
 ## Critical gotchas
 
-1. **The call happens when the query is bound.** Even `DESCRIBE SELECT * FROM sap_rfc_invoke(...)` calls the
-   function module. Never wrap a function with side effects in an exploratory query.
+1. **The call happens when the query executes, once per execution.** `DESCRIBE`, `EXPLAIN` and `PREPARE`
+   only read the function's metadata; every `EXECUTE` of a prepared statement calls the module again. A
+   function with side effects still runs on every plain `SELECT`, so never use one in an exploratory query.
 2. **A BAPI error is not an SQL error.** BAPIs report failure in their `RETURN` table (`TYPE` `E` or `A`)
    and the SQL statement still succeeds. Always read `RETURN`.
 3. **Write BAPIs need a transaction.** Outside `BEGIN … COMMIT` each call is its own RFC session, so a

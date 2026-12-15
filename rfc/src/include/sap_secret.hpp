@@ -48,6 +48,8 @@ std::string GetSecretNameFromParams(const duckdb_compat::BindNamedParameters &na
 // Get the secret from the context
 RfcAuthParams GetAuthParamsFromContext(ClientContext &context, const TableFunctionBindInput &parameters);
 RfcAuthParams GetAuthParamsFromContext(ClientContext &context, const FunctionParameters &parameters);
+// By secret name; empty means the default sap_rfc secret / connection settings.
+RfcAuthParams GetAuthParamsFromContext(ClientContext &context, const std::string &secret_name);
 RfcAuthParams GetAuthParamsFromContext(ClientContext &context, const std::string &secret_name);
 
 } // namespace duckdb 

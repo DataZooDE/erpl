@@ -291,6 +291,13 @@ bool GetRfcStrictTypeCheck();
 
             std::string ToSQLString();
 
+            // The result schema (names, types) of a call of `function` whose result is
+            // selected by `path`, read from the function's metadata alone: nothing is
+            // invoked. It is exactly the schema of the RfcResultSet the call returns, so a
+            // table function can bind without calling SAP (see scanner_invoke.cpp).
+            static std::pair<std::vector<std::string>, std::vector<LogicalType>> InferResultSchema(
+                RfcFunction &function, const std::string &path);
+
             static std::shared_ptr<RfcResultSet> InvokeFunction(
                 std::shared_ptr<RfcConnection> connection,
                 std::string function_name,
@@ -327,11 +334,10 @@ bool GetRfcStrictTypeCheck();
             unsigned int _total_rows;
             unsigned int _current_row_idx;
             
-            std::pair<std::vector<std::string>, std::vector<LogicalType>> InferResultSchema(std::string path);
-            std::vector<LogicalType> ExtractResultTypes(std::vector<RfcFunctionParameterDesc> &param_infos);
-            std::vector<LogicalType> ExtractResultTypes(std::vector<RfcFieldDesc> &field_infos);
-            std::vector<std::string> ExtractResultNames(std::vector<RfcFunctionParameterDesc> &param_infos);
-            std::vector<std::string> ExtractResultNames(std::vector<RfcFieldDesc> &field_infos);
+            static std::vector<LogicalType> ExtractResultTypes(std::vector<RfcFunctionParameterDesc> &param_infos);
+            static std::vector<LogicalType> ExtractResultTypes(std::vector<RfcFieldDesc> &field_infos);
+            static std::vector<std::string> ExtractResultNames(std::vector<RfcFunctionParameterDesc> &param_infos);
+            static std::vector<std::string> ExtractResultNames(std::vector<RfcFieldDesc> &field_infos);
 
             std::vector<Value> ConvertValuesAndSelectPath(std::string path);
             std::vector<Value> ConvertResultValues(std::vector<RfcFunctionParameterDesc> &param_infos);
@@ -351,15 +357,6 @@ bool GetRfcStrictTypeCheck();
 
         std::shared_ptr<RfcInvocation> invocation;
         std::shared_ptr<RfcResultSet> result_set;
-        // When the called RFC has no export/changing/table parameters
-        // (e.g. RFC_PING), we synthesize a single boolean 'ok' column.
-        // `ok_only` flags that mode; `ok_only_emitted` tracks the one row.
-        bool ok_only = false;
-        bool ok_only_emitted = false;
-        // A transactional unit call (sap_rfc_invoke(..., unit := ...)) returns no
-        // exports, only one row describing the unit: tid, unit_type, queue, status.
-        std::vector<Value> unit_row;
-        bool unit_row_emitted = false;
 
         std::vector<std::string> GetFieldNames();
         std::vector<std::string> GetResultNames();
