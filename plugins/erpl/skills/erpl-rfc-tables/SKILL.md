@@ -35,6 +35,11 @@ tracking; for recurring incremental loads see `erpl-choose-interface`.
 6. **`ATTACH` lists nothing by default.** `SHOW TABLES FROM sap` is empty unless `TABLES` is given; tables are
    resolved on demand when referenced by name.
 7. **Partitioned reads are unordered.** `partitions => N` returns the same rows in any order; add `ORDER BY`.
+8. **"The table changed while it was being read" means run it again.** Each column is read in its own
+   RFC call. With `RFC_READ_TABLE` (the default) the calls are aligned by the table's key. A table being
+   written at the same time (IDoc status updates, postings) can make the calls disagree. erpl then fails
+   the query instead of mixing rows. Retry it, or narrow the read with a `WHERE`. `/SAPDS/RFC_READ_TABLE*`
+   readers are not key-aligned; read a table that is being written with the default reader.
 
 ## `sap_read_table(table_name [, …])`
 
