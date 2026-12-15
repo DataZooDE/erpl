@@ -1950,7 +1950,7 @@ RfcFieldDesc::RfcFieldDesc(const RFC_FIELD_DESC& sap_desc) : _desc_handle(sap_de
                 "GetResultTableHandle() instead", path, path_tokens.front()));
         }
 
-        std::tie(_result_names, _result_types) = InferResultSchema(path);
+        std::tie(_result_names, _result_types) = InferResultSchema(*_invocation->GetFunction(), path);
         _result_data = ConvertValuesAndSelectPath(path);
     }
 
@@ -2007,10 +2007,11 @@ RfcFieldDesc::RfcFieldDesc(const RFC_FIELD_DESC& sap_desc) : _desc_handle(sap_de
         return _result_names;   
     }
    
-    std::pair<std::vector<std::string>, std::vector<LogicalType>> RfcResultSet::InferResultSchema(std::string path) 
+    std::pair<std::vector<std::string>, std::vector<LogicalType>> RfcResultSet::InferResultSchema(
+        RfcFunction &function, const std::string &path)
     {
         auto tokens = ValueHelper::ParseJsonPointer(path);
-        auto param_infos = _invocation->GetFunction()->GetResultInfos();
+        auto param_infos = function.GetResultInfos();
 
         if (tokens.empty()) {
             return std::make_pair(ExtractResultNames(param_infos), ExtractResultTypes(param_infos));
@@ -2018,7 +2019,7 @@ RfcFieldDesc::RfcFieldDesc(const RFC_FIELD_DESC& sap_desc) : _desc_handle(sap_de
 
         // On a first level try to get the function parameter.
         auto token_it = tokens.begin();
-        auto param = _invocation->GetFunction()->GetResultInfo(*token_it);
+        auto param = function.GetResultInfo(*token_it);
         auto field_infos = param.GetRfcType()->GetFieldInfos();
 
         for (token_it++; token_it != tokens.end(); token_it++) {
