@@ -20,7 +20,7 @@ secret on every SAP call. Never print passwords; never `SELECT secret_string` or
    | Reads without state: `sap_read_table`, `sap_odp_read_full`, `sap_ape_read_full`, `sap_*_show*`, `sap_*_describe*`, `sap_bics_result` | Re-run as is |
    | `sap_odp_read_delta` | **Do not re-run** — it would consume the next changes. Use `recover => true` with the same context, object and subscriber (no `columns`/`filters`), in the same database file, or diagnose from the error text alone |
    | `sap_ape_read_delta` | **Do not re-run.** `recover => true` with the same entity and subscriber (no `columns`, `filters`, `chunk_size`, `wireformat`), in the same database file — it replays the spill without SAP |
-   | `sap_rfc_invoke` (runs at bind time), drops, `sap_bics_gc`/`sap_bics_end`, `INSERT`/`DELETE`/`COPY` | Ask the user before running anything; prefer explaining from the error text |
+   | `sap_rfc_invoke` (calls SAP on every execution), drops, `sap_bics_gc`/`sap_bics_end`, `INSERT`/`DELETE`/`COPY` | Ask the user before running anything; prefer explaining from the error text |
    | A whole job script | Never replay it; reproduce only the failing statement per the rows above |
 
 1. Reproduce once and capture the full error text. For a BW result problem keep the session id.

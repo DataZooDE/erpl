@@ -223,6 +223,11 @@ SELECT * FROM sap_read_table('SFLIGHT', SECRET='my_sap');
 Invoke any SAP RFC function module. Accepts variable arguments as STRUCT or scalar values. With `unit` the call runs
 as a transactional unit instead; see [Transactional units](#transactional-units-trfc-qrfc-bgrfc).
 
+The function module runs when the statement **executes**, exactly once per execution. Binding reads only the
+function's metadata (to derive the result columns from its export, changing and table parameters, or from the
+structure `path` selects), so `EXPLAIN`, `DESCRIBE` and `PREPARE` never call it, and a client that binds a
+statement twice (a prepared statement's rebind, the DuckDB 2.0 CLI's agent mode) does not call it twice.
+
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `function_name` | VARCHAR | *required* | RFC function module name |
@@ -269,15 +274,18 @@ COMMIT;   -- BAPI_TRANSACTION_COMMIT (WAIT='X') on the same session
 
 - **A BAPI error is still data.** `RETURN` rows with `TYPE` `E`/`A` inside the transaction are returned to you;
   erpl does not roll back on its own. Check `RETURN` and issue `ROLLBACK` yourself.
-- **The call happens at bind time**, as everywhere in erpl: a `PREPARE` of a write BAPI calls it right away —
-  on the transaction's session if the `PREPARE` is inside `BEGIN`, otherwise on a connection of its own (and then
-  discarded) — and `EXECUTE` does not call it again.
+- **The call happens when the statement executes, once per execution.** Binding a `sap_rfc_invoke` only reads
+  the function's metadata to derive the result columns, so `EXPLAIN`, `DESCRIBE` and `PREPARE` do not call it,
+  and each `EXECUTE` of a prepared statement calls it exactly once — on the session of the transaction the
+  `EXECUTE` runs in.
 - **Prepared statements belong to their transaction.** A statement prepared inside a transaction keeps that
   transaction's session where its bind data holds a connection (e.g. `sap_bics_result_stats`); executed after
   `COMMIT`/`ROLLBACK` it fails with "the SAP transaction this statement was bound in has ended … prepare the
-  statement again". `sap_read_table` opens its connections per execution and is not affected. A statement
+  statement again". `sap_read_table` and `sap_rfc_invoke` open their connections per execution and are not
+  affected. A statement
   prepared *outside* a transaction and executed inside one keeps the connection it was bound with and so does not
-  take part in the LUW: prepare erpl statements inside the transaction they are meant for.
+  take part in the LUW (again except `sap_read_table` and `sap_rfc_invoke`): prepare erpl statements inside the
+  transaction they are meant for.
 - **SAP locks are held until the transaction ends.** Write BAPIs take SAP enqueue locks that live as long as the
   session's LUW, i.e. until `COMMIT`/`ROLLBACK`; keep transactions short.
 - **One session, serial reads.** Inside a transaction `sap_read_table` uses the transaction's session for all of

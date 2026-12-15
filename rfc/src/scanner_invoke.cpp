@@ -18,8 +18,55 @@ namespace duckdb
         }
     }
 
+    // sap_rfc_invoke calls SAP at EXECUTION, never at bind.
+    //
+    // DuckDB binds a statement without executing it (EXPLAIN, PREPARE) and binds some
+    // statements more than once (a prepared statement's rebind, the 2.0 CLI's agent mode).
+    // Calling the function module while binding therefore ran a writing function on SAP
+    // for an EXPLAIN, and twice for one statement -- two IDocs from one call. Bind derives
+    // the schema from the function's metadata (RfcGetFunctionDesc, a read); the call runs
+    // once per execution, in the global init.
+    struct RfcInvokeBindData : public TableFunctionData {
+        std::string function_name;
+        std::vector<Value> arguments;
+        std::string path;
+        std::string secret_name;
+        // The unit named parameters as given, re-validated per execution: a statement
+        // prepared outside BEGIN ... COMMIT may be executed inside one.
+        Value unit, queue, tid, confirm, no_commit_check;
+        bool is_unit = false;
+        // The function has no export/changing/table parameters (e.g. RFC_PING): the
+        // result is a single synthetic BOOLEAN 'ok' row.
+        bool ok_only = false;
+
+        RfcUnitOptions UnitOptions(bool in_explicit_transaction) const {
+            RfcUnitOptionValues values;
+            auto given = [](const Value &v) { return v.IsNull() ? nullptr : &v; };
+            values.unit = given(unit);
+            values.queue = given(queue);
+            values.tid = given(tid);
+            values.confirm = given(confirm);
+            values.no_commit_check = given(no_commit_check);
+            return ParseRfcUnitOptionValues(values, !path.empty(), in_explicit_transaction);
+        }
+    };
+
+    // Per execution: the call's result. Bind data is shared by every execution of a
+    // prepared statement and must stay immutable.
+    struct RfcInvokeGlobalState : public GlobalTableFunctionState {
+        std::shared_ptr<RfcResultSet> result_set;
+        // A single row to emit (unit identity, or ok=true); empty for a result set.
+        std::vector<Value> single_row;
+        bool single_row_emitted = false;
+    };
+
+    static Value NamedParamOrNull(TableFunctionBindInput &input, const char *name) {
+        auto value = duckdb_compat::FindNamedParameter(input.named_parameters, name);
+        return value ? *value : Value();
+    }
+
     /**
-     * @brief (Step 1) Binds the input arguments to the function.
+     * @brief (Step 1) Binds the input arguments and derives the result schema -- without calling SAP's function.
     */
     static unique_ptr<FunctionData> RfcInvokeBind(ClientContext &context,
                                                   TableFunctionBindInput &input,
@@ -29,64 +76,46 @@ namespace duckdb
         PostHogTelemetry::Instance().RecordFunctionCall("sap_rfc_invoke");
 
         auto &inputs = input.inputs;
-        auto path = GetPathNamedParam(input);
+        auto bind_data = make_uniq<RfcInvokeBindData>();
+        bind_data->path = GetPathNamedParam(input);
+        bind_data->secret_name = GetSecretNameFromParams(input);
+        bind_data->function_name = inputs[0].GetValue<string>();
+        bind_data->arguments = std::vector<Value>(inputs.begin()+1, inputs.end());
+        bind_data->unit = NamedParamOrNull(input, "unit");
+        bind_data->queue = NamedParamOrNull(input, "queue");
+        bind_data->tid = NamedParamOrNull(input, "tid");
+        bind_data->confirm = NamedParamOrNull(input, "confirm");
+        bind_data->no_commit_check = NamedParamOrNull(input, "no_commit_check");
 
         // Transactional units (erpl#259) are validated before any connection is opened,
-        // so a wrong call fails fast and without a SAP system.
-        auto unit_options = ParseRfcUnitOptions(input.named_parameters, !path.empty(),
-                                                InExplicitTransaction(context));
-
-        // Connect to the SAP system
-        // Inside BEGIN ... COMMIT this is the transaction's SAP session (see sap_luw.hpp).
-        // Unit calls never get here inside a transaction (refused above).
-        auto connection = ConnectInContext(context, input);
-
-        // Create the function
-        auto func_name = inputs[0].GetValue<string>();
-        auto func_args = std::vector<Value>(inputs.begin()+1, inputs.end());
-
+        // so a wrong call fails fast and without a SAP system. Their result schema is
+        // fixed, so a unit call does not connect at bind at all.
+        auto unit_options = bind_data->UnitOptions(InExplicitTransaction(context));
         if (unit_options.IsUnit()) {
-            auto unit = InvokeInUnit(connection, func_name, func_args, unit_options);
+            bind_data->is_unit = true;
             vector<string> unit_names;
             RfcUnitResultSchema(return_types, unit_names);
             duckdb_compat::AssignBindNames(names, unit_names);
-            auto bind_data = make_uniq<RfcFunctionBindData>();
-            bind_data->unit_row = {Value(unit.tid), Value(RfcUnitTypeName(unit.type)),
-                                   unit.queue.empty() ? Value(LogicalType::VARCHAR) : Value(unit.queue),
-                                   Value(unit.status)};
             return std::move(bind_data);
         }
 
-        // Telemetry: SAP BAPIs are RFC-enabled function modules whose names start
-        // with "BAPI_"; classify by that prefix so the dashboard can split BAPI
-        // vs plain RFC. The prefix check is a code-controlled classification — the
-        // function name itself is NEVER sent. Times only the RFC round-trip and
-        // emits feature_used {feature, duration_ms} on success; a failure emits an
-        // enumerated $exception instead (feature timer cancelled).
-        const char *feat = StringUtil::StartsWith(StringUtil::Upper(func_name), "BAPI_")
-                               ? erpl_telemetry::feature::kBapiCall
-                               : erpl_telemetry::feature::kSapRfc;
-        erpl_telemetry::ScopedFeature feat_timer(feat);
-        std::shared_ptr<RfcResultSet> result_set;
-        try {
-            result_set = RfcResultSet::InvokeFunction(connection, func_name, func_args, path);
-        } catch (...) {
-            feat_timer.Cancel();
-            erpl_telemetry::CaptureError(erpl_telemetry::error_class::kRfcError,
-                                         feat, erpl_telemetry::phase::kInvoke);
-            throw;
+        // Metadata only: the function description (RfcGetFunctionDesc) and a local
+        // adaptation of the arguments, so a wrong argument still fails at bind.
+        // Inside BEGIN ... COMMIT this is the transaction's SAP session (see sap_luw.hpp).
+        auto connection = ConnectInContext(context, input);
+        auto function = std::make_shared<RfcFunction>(connection, bind_data->function_name);
+        {
+            auto args = bind_data->arguments;
+            auto invocation = args.empty() ? function->BeginInvocation() : function->BeginInvocation(args);
         }
-        feat_timer.Fire();
-        duckdb_compat::AssignBindNames(names, result_set->GetResultNames());
-        return_types = result_set->GetResultTypes();
+        auto schema = RfcResultSet::InferResultSchema(*function, bind_data->path);
+        duckdb_compat::AssignBindNames(names, schema.first);
+        return_types.assign(schema.second.begin(), schema.second.end());
 
         // DuckDB requires every table function to expose at least one column.
         // RFC modules like RFC_PING have no export/changing/table parameters,
         // so the natural schema is empty. Inject a synthetic BOOLEAN 'ok'
         // column so the call is still usable as `SELECT * FROM sap_rfc_invoke(...)`.
-        // The invocation itself has already succeeded if we reached this line.
-        auto bind_data = make_uniq<RfcFunctionBindData>();
-        bind_data->result_set = result_set;
         bind_data->ok_only = return_types.empty();
         if (bind_data->ok_only) {
             names.emplace_back("ok");
@@ -97,40 +126,81 @@ namespace duckdb
     }
 
     /**
-     * @brief (Step 2) Scans the function and returns the next chunk of data.
+     * @brief (Step 2) Calls the function: once per execution of the statement.
+    */
+    static unique_ptr<GlobalTableFunctionState> RfcInvokeInitGlobal(ClientContext &context,
+                                                                    TableFunctionInitInput &input)
+    {
+        auto &bind_data = input.bind_data->Cast<RfcInvokeBindData>();
+        auto state = make_uniq<RfcInvokeGlobalState>();
+        auto args = bind_data.arguments;
+        auto auth = GetAuthParamsFromContext(context, bind_data.secret_name);
+
+        if (bind_data.is_unit) {
+            auto unit_options = bind_data.UnitOptions(InExplicitTransaction(context));
+            auto connection = ConnectInContext(context, auth);
+            auto unit = InvokeInUnit(connection, bind_data.function_name, args, unit_options);
+            state->single_row = {Value(unit.tid), Value(RfcUnitTypeName(unit.type)),
+                                 unit.queue.empty() ? Value(LogicalType::VARCHAR) : Value(unit.queue),
+                                 Value(unit.status)};
+            return std::move(state);
+        }
+
+        // Telemetry: SAP BAPIs are RFC-enabled function modules whose names start
+        // with "BAPI_"; classify by that prefix so the dashboard can split BAPI
+        // vs plain RFC. The prefix check is a code-controlled classification — the
+        // function name itself is NEVER sent. Times only the RFC round-trip and
+        // emits feature_used {feature, duration_ms} on success; a failure emits an
+        // enumerated $exception instead (feature timer cancelled).
+        const char *feat = StringUtil::StartsWith(StringUtil::Upper(bind_data.function_name), "BAPI_")
+                               ? erpl_telemetry::feature::kBapiCall
+                               : erpl_telemetry::feature::kSapRfc;
+        erpl_telemetry::ScopedFeature feat_timer(feat);
+        std::shared_ptr<RfcResultSet> result_set;
+        try {
+            auto connection = ConnectInContext(context, auth);
+            result_set = RfcResultSet::InvokeFunction(connection, bind_data.function_name, args, bind_data.path);
+        } catch (...) {
+            feat_timer.Cancel();
+            erpl_telemetry::CaptureError(erpl_telemetry::error_class::kRfcError,
+                                         feat, erpl_telemetry::phase::kInvoke);
+            throw;
+        }
+        feat_timer.Fire();
+
+        if (bind_data.ok_only) {
+            // The invocation itself has succeeded if we reached this line.
+            state->single_row = {Value::BOOLEAN(true)};
+        } else {
+            state->result_set = std::move(result_set);
+        }
+        return std::move(state);
+    }
+
+    /**
+     * @brief (Step 3) Returns the next chunk of the execution's result.
     */
     static void RfcInvokeScan(ClientContext &context,
                               TableFunctionInput &data,
                               DataChunk &output)
     {
-	    auto &bind_data = data.bind_data->CastNoConst<RfcFunctionBindData>();
-        auto result_set = bind_data.result_set;
+        auto &state = data.global_state->Cast<RfcInvokeGlobalState>();
 
-        if (!bind_data.unit_row.empty()) {
-            if (bind_data.unit_row_emitted) {
+        if (!state.single_row.empty()) {
+            // Emit once, then signal end-of-stream.
+            if (state.single_row_emitted) {
                 return;
             }
-            bind_data.unit_row_emitted = true;
-            for (idx_t col = 0; col < bind_data.unit_row.size(); col++) {
-                output.SetValue(col, 0, bind_data.unit_row[col]);
+            state.single_row_emitted = true;
+            for (idx_t col = 0; col < state.single_row.size(); col++) {
+                output.SetValue(col, 0, state.single_row[col]);
             }
             duckdb_compat::SetChildCardinality(output, 1);
             return;
         }
 
-        if (bind_data.ok_only) {
-            // Synthetic single-row 'ok=true' for functions with no real
-            // result params. Emit once, then signal end-of-stream.
-            if (bind_data.ok_only_emitted) {
-                return;
-            }
-            bind_data.ok_only_emitted = true;
-            duckdb_compat::SetChildCardinality(output, 1);
-            output.SetValue(0, 0, Value::BOOLEAN(true));
-            return;
-        }
-
-        if (! result_set->HasMoreResults()) {
+        auto &result_set = state.result_set;
+        if (!result_set || !result_set->HasMoreResults()) {
             return;
         }
 
@@ -139,7 +209,8 @@ namespace duckdb
 
     TableFunction CreateRfcInvokeScanFunction()
     {
-        auto fun = TableFunction("sap_rfc_invoke", { LogicalType::VARCHAR }, RfcInvokeScan, RfcInvokeBind);
+        auto fun = TableFunction("sap_rfc_invoke", { LogicalType::VARCHAR }, RfcInvokeScan, RfcInvokeBind,
+                                 RfcInvokeInitGlobal);
         fun.projection_pushdown = false;
         duckdb_compat::SetVarArgs(fun, LogicalType::ANY);
         duckdb_compat::AddNamedParameter(fun, "path", LogicalType::VARCHAR);
