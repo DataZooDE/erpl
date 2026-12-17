@@ -2,7 +2,7 @@ PROJ_DIR := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 
 EXT_CONFIG=${PROJ_DIR}extension_config.cmake
 
-.PHONY: all clean format debug debug_tests proto_only_release proto_only_tests cpp_tests_rfc cpp_tests_bics cpp_tests_odp cpp_tests_ape release pull update wasm_mvp wasm_eh wasm_threads sql_tests_rfc sql_tests_bics sql_tests_odp sql_tests_ape sql_tests_rfc_proto sql_tests_bics_proto sql_tests_odp_proto sql_tests_ape_proto sql_tests_all_backends delta_fixtures_odp delta_tests_odp ape_fixtures ape_delta_tests smoke_test smoke_test_musl check_skill_names check_skills
+.PHONY: all clean format debug debug_tests proto_only_release proto_only_tests cpp_tests_rfc cpp_tests_bics cpp_tests_odp cpp_tests_ape release pull update wasm_mvp wasm_eh wasm_threads sql_tests_rfc sql_tests_bics sql_tests_odp sql_tests_ape sql_tests_rfc_proto sql_tests_bics_proto sql_tests_odp_proto sql_tests_ape_proto sql_tests_all_backends delta_fixtures_odp delta_tests_odp ape_fixtures ape_delta_tests smoke_test smoke_test_musl check_skill_names check_skills examples_live
 
 # Test file argument - if provided, run only that specific test
 TEST_FILE ?=
@@ -293,3 +293,16 @@ check_skill_names:
 
 check_skills:
 	@$(SAP_COMMON_VARS) python3 scripts/check_skill_docs.py --live
+
+#### Examples (examples/) — runnable, self-checking; see examples/README.md
+# examples_live: runs every examples/*/*.sql against the a4h trial through the debug build, as
+#   check_skills does, and prints their output; then examples/06_python with the duckdb package and
+#   the erpl release from get.erpl.io (installed under build/examples-extensions). A failed assertion
+#   stops with an error. Do not run it while a SQL suite runs.
+EXAMPLES_PY_DUCKDB ?= 1.5.6
+examples_live:
+	@$(SAP_COMMON_VARS) python3 scripts/check_skill_docs.py --live --print-output \
+		--out $(PROJ_DIR)build/examples.tsv $(sort $(wildcard examples/*/*.sql))
+	@cd examples/06_python && $(SAP_COMMON_VARS) DATAZOO_DISABLE_TELEMETRY=1 \
+		DUCKDB_EXTENSION_DIRECTORY=$(PROJ_DIR)build/examples-extensions \
+		uv run --no-project --with duckdb==$(EXAMPLES_PY_DUCKDB) python flights.py
