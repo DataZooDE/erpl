@@ -125,7 +125,14 @@ def plugin_files():
 
 
 def example_files():
-    """examples/**/*.md and *.sql, sorted; a *.sql file is checked as one SQL block."""
+    """examples/**/*.md and *.sql that git tracks, sorted; a *.sql file is checked as one SQL block.
+    Untracked and ignored scratch files under examples/ are not examples. Without git, every file."""
+    try:
+        listed = subprocess.run(["git", "-c", "safe.directory=*", "ls-files", "-z", "--", EXAMPLES_DIR],
+                                cwd=REPO_ROOT, capture_output=True, text=True, check=True).stdout
+        return sorted(p for p in listed.split("\0") if p.endswith((".md", ".sql")))
+    except (OSError, subprocess.CalledProcessError):
+        pass
     out = []
     for base, dirs, files in os.walk(os.path.join(REPO_ROOT, EXAMPLES_DIR)):
         dirs.sort()
