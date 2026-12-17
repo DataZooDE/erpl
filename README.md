@@ -153,7 +153,7 @@ DESCRIBE SELECT * FROM 'WEATHER.csv';
 
 The actual example joins this three tables:
 ```sql
--- check:skip-live (needs WEATHER.csv in the working directory)
+-- check:skip-live (needs WEATHER.csv; examples/02_read_tables runs this join)
 SELECT 
   f.CARRID,
   f.CONNID,
@@ -213,7 +213,9 @@ The output of this query will provide a comprehensive view of the flights, inclu
 | JL       |     0407 | 2016-11-17 00:00:00 | TOKYO       |        20.3 | FRANKFURT     |      20.4 |
 ```
 
-This example can also be found in its [Python](./examples/flight_demo_python.ipynb), [R](./examples/flight_demo_r.ipynb), or [NODEJS](./examples/flight_demo_node.ipynb) version in the `examples` folder.
+This example runs as part of [examples/02_read_tables](./examples/02_read_tables/), next to its `WEATHER.csv`.
+[examples/](./examples/README.md) has runnable, self-checking scripts for every area: connecting, tables,
+function modules, ODP, BW queries, and Python.
 
 ### Using ATTACH for Catalog-Style Access
 

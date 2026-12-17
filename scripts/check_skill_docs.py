@@ -28,8 +28,8 @@ Two modes:
 
   --live    (needs SAP: the a4h trial, credentials from ERPL_SAP_* like the SQL suites)
             Executes every ```sql fence of the plugin files, README.md and examples/**/*.md,
-            and every examples/**/*.sql file as one block, each in a fresh in-memory
-            database. Unless the fence creates a secret itself, a secret named `my_sap` --
+            and every examples/**/*.sql file as one block (in its own folder, so it can read the
+            files next to it), each in a fresh in-memory database. Unless the fence creates a secret itself, a secret named `my_sap` --
             the name the docs use -- is created first from ERPL_SAP_*. Skipped: fences whose
             first line is `-- check:skip-live (reason)` -- network installs, example hosts,
             and anything that creates state on SAP (delta subscriptions) or on disk.
@@ -279,7 +279,7 @@ class DuckDB:
         self.home = home
         self.env = dict(os.environ, DATAZOO_DISABLE_TELEMETRY="1", **env_extra)
 
-    def run(self, sql, timeout=1000):   # above erpl_ape_prepare_timeout (900 s)
+    def run(self, sql, timeout=1000, cwd=None):   # above erpl_ape_prepare_timeout (900 s)
         tmp = tempfile.mkdtemp(prefix="skill_docs_")
         try:
             # A documented CREATE PERSISTENT SECRET must never land in the real
@@ -291,7 +291,7 @@ class DuckDB:
             env = dict(self.env, HOME=self.home) if self.home else self.env
             try:
                 r = subprocess.run(self.cmd + ["-unsigned", "-bail", "-csv", ":memory:"], input=full,
-                                   cwd=tmp, capture_output=True, text=True, timeout=timeout, env=env)
+                                   cwd=cwd or tmp, capture_output=True, text=True, timeout=timeout, env=env)
                 return r.returncode, r.stdout, r.stderr
             except subprocess.TimeoutExpired:
                 return 124, "", f"TIMEOUT after {timeout}s"
@@ -311,11 +311,15 @@ class DuckDB:
         return {l.strip().strip('"').lower() for l in out.splitlines()[1:] if l.strip()}
 
 
-def error_line(out, err):
-    # DuckDB may echo a statement as error context; never let the live password into a report.
+def mask_password(text):
+    """Never let the live password into a report or a log."""
     password = os.environ.get("ERPL_SAP_PASSWORD")
-    if password:
-        out, err = out.replace(password, "***"), err.replace(password, "***")
+    return text.replace(password, "***") if password else text
+
+
+def error_line(out, err):
+    # DuckDB may echo a statement as error context.
+    out, err = mask_password(out), mask_password(err)
     for stream in (err, out):
         for line in stream.splitlines():
             if line.strip() and "Suppressions used" not in line and not line.startswith("---"):
@@ -370,6 +374,8 @@ def main():
     ap.add_argument("--home", default=None,
                     help="HOME for DuckDB, i.e. where an INSTALLed erpl lives (default: unchanged)")
     ap.add_argument("--out", default=os.path.join(REPO_ROOT, "build", "skill-docs.tsv"))
+    ap.add_argument("--print-output", action="store_true",
+                    help="--live: print what each block printed (the password masked)")
     ap.add_argument("files", nargs="*", help="restrict the scan to these files (repo-relative)")
     args = ap.parse_args()
 
@@ -457,7 +463,12 @@ def main():
                 add("SKIP", path, line, first_line(body), "check:skip-live")
                 continue
             prefix = "" if SECRET_RE.search(body) else secret + "\n"
-            rc, out, err = db.run(prefix + body)
+            # An example script runs in its own folder, so it can read the files next to it.
+            cwd = os.path.join(REPO_ROOT, os.path.dirname(path)) if path.endswith(".sql") else None
+            rc, out, err = db.run(prefix + body, cwd=cwd)
+            if args.print_output:
+                print(f"==> {path}:{line}")
+                print(mask_password(out).rstrip())
             add("PASS" if rc == 0 else "FAIL", path, line, first_line(body),
                 "" if rc == 0 else error_line(out, err))
 
