@@ -25,6 +25,13 @@ LOAD erpl;
 
 ## [Unreleased]
 
+## v2026.12.17 — Consistent table reads, execute-time RFC calls, proto logon parity
+
+Two correctness fixes for the RFC scan path. `sap_read_table` no longer risks combining columns of different SAP
+rows when a table changes during a read, and `sap_rfc_invoke` calls its function module exactly once per
+execution, never at bind. The proto backend gains message-server logon and saprouter, and erpl can be embedded
+without the SAP SDK.
+
 ### Fixed
 
 - **[rfc]** **`sap_rfc_invoke` calls the function module when the query executes, not when it binds** (#270).
@@ -54,6 +61,16 @@ LOAD erpl;
   erpl-proto shim next to them (#266).
 - **[ape]** a4h provisioning schedules the ACP daemon job that APE extractions need (#264).
 - **[all]** The Claude Code plugin points IDoc tasks to the erpl-idoc plugin (#267).
+- **[trampoline]** Telemetry and the feedback banner report the release version; they reported `2026.11.09`
+  since that release.
+
+### Docs & examples
+
+- **[all]** `examples/` holds runnable SQL examples (connect, read tables, call function modules, BICS, ODP,
+  Python) instead of the stale notebooks; `make examples_live` runs them against SAP (#273).
+- **[all]** README: the `ATTACH` example and the binary-selection section are correct again; stale anchors in
+  `API_REFERENCE.md` fixed; `make check_skill_names` also checks every relative Markdown link and that the plugin
+  version is the newest release here (#272).
 
 ## v2026.12.06 — Transactional RFC units: tRFC, qRFC and bgRFC from SQL
 
