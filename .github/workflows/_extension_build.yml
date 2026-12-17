@@ -142,7 +142,7 @@ jobs:
           echo `cat $GITHUB_OUTPUT`
   # -----------------------------------------------------------------------------------------------------------------------------------------------
   # The alternative pure-Rust RFC backend. erpl can be served by SAP's SDK or by
-  # erpl-proto, chosen at runtime (see ERPL_PROTO_INTEGRATION_PLAN.md), and this leg
+  # erpl-proto, chosen at runtime (see docs/dev/ERPL_PROTO_INTEGRATION_PLAN.md), and this leg
   # guards the contract between the two repositories: that the shim still builds, and
   # that it still exports every RFC entry point erpl dispatches through. A gap here
   # would otherwise surface at runtime, on whichever SAP call needed it first.

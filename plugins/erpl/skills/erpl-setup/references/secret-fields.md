@@ -52,3 +52,16 @@ ICM's wss port. `wshost` (or `use_tls 'true'` with `ashost`) selects it.
 A field the active backend cannot honour is refused, not ignored. Over wsRFC the credential precedence is
 ticket, then password, then certificate; a certificate given together with a password secures only the TLS
 layer.
+
+## Fields only the proto backend reads
+
+erpl-proto (`SET erpl_rfc_backend = 'proto'`) has three logon fields of its own. They are not SAP SDK
+parameters; erpl passes each one on only when it is set.
+
+| Field | Meaning |
+|---|---|
+| `erpl_mshost_override` | Host to dial instead of the server the message server nominates. Use it with `mshost` when the nominee's name does not resolve here: containers, NAT, the ABAP trial (nominates `vhcala4hci`) |
+| `erpl_connect_timeout` | Deadline in seconds for opening the connection, a positive whole number |
+| `erpl_io_timeout` | Deadline in seconds for each socket read and write, also after logon. Without it a call runs as long as ABAP takes |
+
+A value that is not a positive whole number fails the connection before anything is sent to SAP.

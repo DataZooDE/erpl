@@ -693,7 +693,7 @@ namespace duckdb {
         RegisterSapStorageExtension(loader);
 
         // Stubs naming erpl_tunnel for the SSH tunnel functions erpl used to bundle.
-        // See TUNNEL_REMOVAL_PLAN.md.
+        // See docs/dev/TUNNEL_REMOVAL_PLAN.md.
         RegisterDeprecatedTunnelFunctions(loader);
     }
 

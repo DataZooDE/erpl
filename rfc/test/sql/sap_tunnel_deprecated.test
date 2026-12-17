@@ -4,7 +4,7 @@
 #
 # erpl no longer bundles an SSH tunnel. What remains are stubs that name the dedicated
 # extension, so a call to a moved function says where it went instead of failing with
-# DuckDB's generic "Function does not exist". See TUNNEL_REMOVAL_PLAN.md.
+# DuckDB's generic "Function does not exist". See docs/dev/TUNNEL_REMOVAL_PLAN.md.
 #
 # No SAP system is involved.
 

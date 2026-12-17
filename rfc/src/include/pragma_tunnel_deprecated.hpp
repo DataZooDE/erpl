@@ -5,7 +5,7 @@
 // The tunnel moved to the dedicated erpl_tunnel extension
 // (https://github.com/DataZooDE/erpl-tunnel), which does strictly more: reverse tunnels,
 // Tailscale and NetBird backends, peer discovery. erpl no longer bundles a tunnel of its
-// own. See TUNNEL_REMOVAL_PLAN.md.
+// own. See docs/dev/TUNNEL_REMOVAL_PLAN.md.
 //
 // These stubs exist so that a call to a moved function says where it went, rather than
 // failing with DuckDB's generic "Function does not exist".

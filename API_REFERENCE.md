@@ -697,7 +697,7 @@ tables, so an attached catalog does **not** list them all. `SHOW TABLES FROM <ca
 Patterns use `*` (any run of characters) and `?` (single character) and are resolved once,
 at `ATTACH` time, against the data dictionary (`DD02V`, the same source as
 `sap_show_tables()`). To browse the full catalog without scoping, use
-[`sap_show_tables()`](#sap_show_tablestablename-text-threads).
+[`sap_show_tables()`](#sap_show_tablestablename-text-threads-secret-read_table_function-read_table_delimiter).
 
 ---
 
@@ -1567,7 +1567,7 @@ SELECT * FROM sap_odp_preview('BW', 'MY_ODP_SOURCE');
 Full extraction of ODP provider data with parallel processing. The cursor on
 the SAP side is opened in **FULL** mode and auto-closed when the scan ends —
 this is one-shot. For incremental extraction use
-[`sap_odp_read_delta`](#sap_odp_read_deltaodp_context-odp_name-subscriber_process).
+[`sap_odp_read_delta`](#sap_odp_read_deltaodp_context-odp_name-subscriber_process--).
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
@@ -1619,7 +1619,7 @@ return only the changes since then.
 
 The cursor persists across calls (FULL cursors auto-close on scan completion;
 DELTA cursors do not). Close them explicitly with
-[`PRAGMA sap_odp_close_delta_cursor`](#pragma-sap_odp_close_delta_cursor) when
+[`PRAGMA sap_odp_close_delta_cursor`](#pragma-sap_odp_close_delta_cursorodp_context-subscriber_process-odp_name--secret) when
 your pipeline is done.
 
 | Parameter | Type | Default | Description |
@@ -1658,7 +1658,7 @@ PRAGMA sap_odp_close_delta_cursor('BW', 'NIGHTLY_ETL', '0D_FC_C01$F');
 ```
 
 Delta-capable sources are identified by `supports_delta=true` in
-[`sap_odp_describe`](#sap_odp_describe). Not every CDS view is delta-capable —
+[`sap_odp_describe`](#sap_odp_describeodp_context-odp_name--secret). Not every CDS view is delta-capable —
 the underlying DDL must carry the `@Analytics.dataExtraction.delta.byElement`
 annotation; BW fact tables (`*$F`) are typically delta-capable.
 
@@ -2322,6 +2322,20 @@ Credential precedence over wsRFC is ticket, then password, then certificate. A c
 supplied alongside a password is used for the TLS layer only — which is what an ICM
 configured for SSL client authentication requires while the password remains the
 credential.
+
+##### Secret fields used only by the proto backend
+
+erpl-proto (`SET erpl_rfc_backend = 'proto'`) reads three logon fields of its own. They are not SAP SDK
+parameters, and erpl passes each one on only when it is set.
+
+| Parameter | Description |
+|-----------|-------------|
+| `erpl_mshost_override` | Host to dial instead of the application server the message server nominates. Use it with `mshost` when the nominee's host name does not resolve from where DuckDB runs: containers, NAT, the ABAP trial (which nominates `vhcala4hci`) |
+| `erpl_connect_timeout` | Deadline in seconds for opening the connection. A positive whole number |
+| `erpl_io_timeout` | Deadline in seconds for each socket read and write, also after logon. A positive whole number. Without it a call runs as long as ABAP takes, as with SAP's library |
+
+A value that is not a positive whole number fails the connection with `erpl_io_timeout must be a positive number
+of seconds` (or the field's name) before anything is sent to SAP.
 
 Connection parameters are passed through to `RfcOpenConnection` (following the SAP NetWeaver RFC SDK documentation). Extension parameters (`read_table_function`, `read_table_delimiter`) configure erpl table query extraction defaults for the secret.
 

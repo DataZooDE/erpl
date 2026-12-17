@@ -351,7 +351,7 @@ endfunction()
 #---------------------------------------------------------------------------------------
 
 # Builds the erpl-proto nwrfc ABI shim -- a pure-Rust libsapnwrfc replacement -- and stages
-# it in the build tree as the alternative RFC backend. See ERPL_PROTO_INTEGRATION_PLAN.md.
+# it in the build tree as the alternative RFC backend. See docs/dev/ERPL_PROTO_INTEGRATION_PLAN.md.
 #
 # erpl-proto lives in a private repository, so `proto/` is absent from clones without
 # access. That is not an error: the build then simply offers the nwrfc backend only, exactly

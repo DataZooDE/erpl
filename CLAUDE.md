@@ -14,7 +14,7 @@ The project is a **mono-repo** containing multiple DuckDB extensions that are bu
   ABAP Metadata Browser (`DHAMB_*`); full and delta reads including deletes
 SSH tunnelling used to live in `tunnel/`; it moved to the dedicated
 [erpl_tunnel](https://github.com/DataZooDE/erpl-tunnel) extension. `rfc/src/pragma_tunnel_deprecated.cpp` keeps stubs
-that point there. See TUNNEL_REMOVAL_PLAN.md.
+that point there. See docs/dev/TUNNEL_REMOVAL_PLAN.md.
 
 - **erpl** (`trampoline/`) - Trampoline extension that bundles and extracts SAP SDK dependencies at install time
 
@@ -193,9 +193,12 @@ the reference and the skill (or command) that covers it.
 
 - `make check_skill_names` (offline; also step 7 of `scripts/smoke-test.sh`, i.e. the Linux and macOS CI legs) fails on any `sap_*`/`erpl_*`
   name, `sap_rfc` secret field, skill or `/erpl:` command the plugin or the reference docs mention that the build or
-  the plugin does not have. Exceptions go in `scripts/doc_snippets/allowed_names.txt` with a reason.
-- `make check_skills` runs the plugin's SQL against a4h; part of the release checklist. Fences that cannot run there
-  start with `-- check:skip-live (reason)`; illustrative SQL goes in ```text fences.
+  the plugin does not have, and on a plugin version other than the newest CHANGELOG release. It also runs
+  `scripts/check_md_links.py`: every relative link and `#anchor` in the tracked Markdown must resolve. Exceptions go in
+  `scripts/doc_snippets/allowed_names.txt` with a reason. README.md and `examples/` are scanned too.
+- `make check_skills` runs the SQL of the plugin, README.md and `examples/` against a4h; part of the release checklist.
+  Fences that cannot run there start with `-- check:skip-live (reason)`; fences that need no SAP start with
+  `-- check:offline`; illustrative SQL goes in ```text fences.
 - Skills reference other DataZoo plugins (anofox-*, flapi, erpl-tunnel, erpl-adt) by skill name with their install
   line; never copy their content.
 - At release, set `plugins/erpl/.claude-plugin/plugin.json` `version` to the tag date.

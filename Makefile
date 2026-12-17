@@ -124,7 +124,7 @@ SAP_COMMON_VARS = ERPL_SAP_ASHOST=localhost \
 #### RFC backend selection
 # The suites run twice: once on SAP's SDK, once on the pure-Rust erpl-proto shim.  nwrfc
 # is the default and needs no variables at all -- the proto legs point the extension at
-# the library the build staged.  See ERPL_PROTO_INTEGRATION_PLAN.md.
+# the library the build staged.  See docs/dev/ERPL_PROTO_INTEGRATION_PLAN.md.
 PROTO_BACKEND_VARS = ERPL_RFC_BACKEND=proto \
                      ERPL_RFC_BACKEND_PATH=$(PROJ_DIR)build/debug/liberpl_proto_nwrfc.so
 
@@ -137,8 +137,9 @@ ALLOW_UNEXPECTED_PASS ?= 0
 # Common test execution logic lives in scripts/run_sql_tests.sh -- it grew past what is
 # readable inlined in a make recipe once it had to handle two backends and per-backend
 # expected failures.  See that script for the rules it applies.
+# The recipe lines that carry $(SAP_COMMON_VARS) start with @: make would otherwise echo the password.
 define RUN_SQL_TESTS
-	ALLOW_UNEXPECTED_PASS=$(ALLOW_UNEXPECTED_PASS) $(COMMON_TEST_ENV) $(2) $(3) \
+	@ALLOW_UNEXPECTED_PASS=$(ALLOW_UNEXPECTED_PASS) $(COMMON_TEST_ENV) $(2) $(3) \
 		$(PROJ_DIR)scripts/run_sql_tests.sh $(1) \
 		$(if $(4),--backend $(4)) \
 		$(if $(5),--known-failures $(PROJ_DIR)$(5)) \
@@ -203,7 +204,7 @@ proto_only_release:
 		erpl_bics_loadable_extension erpl_odp_loadable_extension erpl_ape_loadable_extension
 
 proto_only_tests: proto_only_release
-	$(SAP_COMMON_VARS) ./scripts/tests/test_proto_only_loadable.sh ./build/proto-only
+	@$(SAP_COMMON_VARS) ./scripts/tests/test_proto_only_loadable.sh ./build/proto-only
 
 sql_tests_ape_proto: debug_tests
 	$(call RUN_SQL_TESTS,ape,$(SAP_COMMON_VARS),$(PROTO_BACKEND_VARS),proto,ape/test/proto_known_failures.txt)
@@ -219,10 +220,10 @@ sql_tests_ape_proto: debug_tests
 # subscription is found rather than re-registered, and that an interrupted read replays
 # from erpl_ape.delta_spill with SAP unreachable.
 ape_fixtures:
-	SAP_PASSWORD=$(SAP_PASSWORD) ./ape/test/harness/setup.sh
+	@SAP_PASSWORD=$(SAP_PASSWORD) ./ape/test/harness/setup.sh
 
 ape_delta_tests: debug_tests
-	SAP_PASSWORD=$(SAP_PASSWORD) ./ape/test/harness/run_delta_tests.sh
+	@SAP_PASSWORD=$(SAP_PASSWORD) ./ape/test/harness/run_delta_tests.sh
 
 # erpl_odp: the only thing in the repo that proves the ODP protocol streams actual
 # inserts, updates and deletes.  Asserts real values (VAL, REV, ODQ_CHANGEMODE) rather
@@ -277,13 +278,17 @@ smoke_test_musl: release
 	./scripts/smoke-test-musl.sh "$(PROJ_DIR)$(SMOKE_EXT)"
 
 #### Claude Code plugin checks (plugins/erpl/) — see scripts/check_skill_docs.py
-# check_skill_names: offline. Every sap_*/erpl_* name the plugin, README.md, API_REFERENCE.md and
-#   TROUBLESHOOTING.md use must be registered, every sap_rfc secret in their SQL must be accepted,
-#   and every `-- check:offline` fence must run. Uses the debug build (no SAP needed); CI runs the
-#   same check against the release artifact inside scripts/smoke-test.sh.
-# check_skills: runs the plugin's SQL fences against the a4h trial (same credentials as the SQL
-#   suites). Part of the release checklist. Do not run it while a SQL suite runs.
+# check_skill_names: offline. Every relative link and #anchor in the tracked Markdown must resolve
+#   (scripts/check_md_links.py). Every sap_*/erpl_* name the plugin, README.md, API_REFERENCE.md,
+#   TROUBLESHOOTING.md and examples/ use must be registered, every sap_rfc secret in their SQL must be
+#   accepted, every `-- check:offline` fence must run, and the plugin version must be the newest
+#   CHANGELOG release. Uses the debug build (no SAP needed); CI runs the same checks against the
+#   release artifact inside scripts/smoke-test.sh.
+# check_skills: runs the SQL fences of the plugin, README.md and examples/ against the a4h trial
+#   (same credentials as the SQL suites). Part of the release checklist. Do not run it while a SQL
+#   suite runs.
 check_skill_names:
+	python3 scripts/check_md_links.py
 	python3 scripts/check_skill_docs.py --names
 
 check_skills:

@@ -11,3 +11,6 @@ erpl-adt-*	skills of the separate erpl-adt plugin (DataZooDE/erpl-adt)
 sap_bw	the SAP_BW software component in CVERS, named in API_REFERENCE
 sap_dhcdc_rt_start_acp_daemon	the SAP batch event SAP_DHCDC_RT_START_ACP_DAEMON that starts the CDC daemon APE needs
 erpl-idoc-*	skills of the separate erpl-idoc plugin (DataZooDE/erpl-idoc)
+erpl_mshost_override	a sap_rfc secret field (proto backend only), not a function or setting
+erpl_connect_timeout	a sap_rfc secret field (proto backend only), not a function or setting
+erpl_io_timeout	a sap_rfc secret field (proto backend only), not a function or setting

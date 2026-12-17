@@ -49,7 +49,8 @@ RUN python -c "import duckdb; c = duckdb.connect(config={'allow_unsigned_extensi
 ENV DATAZOO_DISABLE_TELEMETRY=1
 ```
 
-Air-gapped: download `erpl-<duckdb-version>-extension-<os>-<arch>.tar.gz` from the GitHub release, unpack,
+Pin a release: `INSTALL erpl FROM 'https://get.erpl.io' VERSION 'v2026.12.06'`. Air-gapped: download
+`https://get.erpl.io/erpl/<release>/<duckdb-version>/<platform>/erpl.duckdb_extension.gz`, `gunzip` it,
 `INSTALL '/opt/erpl/erpl.duckdb_extension';`. Python, Node and R hosts need `allow_unsigned_extensions` in
 the connection config (see `erpl-setup`).
 
