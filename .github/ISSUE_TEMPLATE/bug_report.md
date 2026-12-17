@@ -22,7 +22,7 @@ SELECT ...;
 What you expected instead, and why (e.g. the same query in RSRT shows values).
 
 **Diagnostics**
-See [TROUBLESHOOTING.md](../blob/master/TROUBLESHOOTING.md). For a BICS query, paste the
+See [TROUBLESHOOTING.md](https://github.com/DataZooDE/erpl/blob/master/TROUBLESHOOTING.md). For a BICS query, paste the
 output of `sap_bics_result_stats('<state_id>')` here; it holds counts only, no data:
 
 ```

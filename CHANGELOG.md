@@ -23,6 +23,38 @@ LOAD erpl;
 
 ---
 
+## [Unreleased]
+
+### Fixed
+
+- **[rfc]** **`sap_rfc_invoke` calls the function module when the query executes, not when it binds** (#270).
+  `PREPARE`, `DESCRIBE` and `EXPLAIN` no longer call SAP, and every `EXECUTE` of a prepared statement calls it
+  exactly once and returns its own rows. Before, anything that bound without executing, or bound twice (a
+  prepared statement's rebind, the DuckDB 2.0 CLI's agent mode), called the function module, so a writing
+  function or a `unit :=` call could run twice. A wrong argument still fails at bind.
+- **[rfc]** **`sap_read_table` never builds a row from different SAP rows** (#271). Each projected column is read
+  in its own `RFC_READ_TABLE` call; the results were joined by position. If the table changed between those
+  calls, a row could combine columns of different SAP rows, silently. Now every column call also reads the key
+  fields, and the columns are joined by key. If they do not match, the query fails with "the table changed while
+  it was being read … Run the query again". Keyless tables, `STRING`/`XSTRING` columns and the
+  `/SAPDS/RFC_READ_TABLE*` readers are still joined by position.
+
+### Proto backend
+
+- **[rfc]** erpl-proto maps message-server logon (`mshost`, `msserv`, `sysid`, `group`) and `saprouter` (#268).
+- **[rfc]** The `sap_rfc` secret accepts erpl-proto's own logon fields `erpl_mshost_override`,
+  `erpl_connect_timeout` and `erpl_io_timeout` (#268). See *Secret fields used only by the proto backend* in
+  `API_REFERENCE.md`.
+- **[rfc]** With the proto backend, every address of a host name is tried in turn (#269).
+
+### Build & CI
+
+- **[all]** Two build modes for embedding erpl without the SAP SDK: `ERPL_RFC_PROTO_LINKED` links erpl-proto
+  statically into the sub-extensions (#265); `ERPL_RFC_PROTO_ONLY` builds loadable sub-extensions with the
+  erpl-proto shim next to them (#266).
+- **[ape]** a4h provisioning schedules the ACP daemon job that APE extractions need (#264).
+- **[all]** The Claude Code plugin points IDoc tasks to the erpl-idoc plugin (#267).
+
 ## v2026.12.06 — Transactional RFC units: tRFC, qRFC and bgRFC from SQL
 
 SAP executes a **transactional unit** exactly once, so a resend after a timeout or a crash is safe. A synchronous

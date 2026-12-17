@@ -69,9 +69,10 @@ To start with, we assume you have setup DuckDB and already installed the ERPL ex
 
 First we start DuckDB with the `-unsigned` - flag set. Then we load the extension and configure the necessary credentials to connect to the SAP system:
 ```sql
+-- check:skip-live (LOAD of the released extension; the checker creates its own secret)
 LOAD 'erpl';
 
-CREATE PERSISTENT SECRET abap_trial (
+CREATE PERSISTENT SECRET my_sap (
     TYPE sap_rfc, 
     ASHOST 'localhost', 
     SYSNR '00', 
@@ -152,6 +153,7 @@ DESCRIBE SELECT * FROM 'WEATHER.csv';
 
 The actual example joins this three tables:
 ```sql
+-- check:skip-live (needs WEATHER.csv in the working directory)
 SELECT 
   f.CARRID,
   f.CONNID,
@@ -218,20 +220,22 @@ This example can also be found in its [Python](./examples/flight_demo_python.ipy
 Instead of calling `sap_read_table()` directly, you can attach an SAP system as a DuckDB catalog. This lets you query SAP tables with standard SQL syntax:
 
 ```sql
-ATTACH '' AS sap (TYPE sap_rfc, SECRET 'abap_trial');
+ATTACH '' AS sap (TYPE sap_rfc, SECRET 'my_sap');
 
 -- Query tables directly via catalog
 SELECT * FROM sap."/DMO/FLIGHT";
 
 -- Join across SAP tables
-SELECT f.CARRID, f.CONNID, f.FLDATE
+SELECT f.CARRIER_ID, c.NAME, f.CONNECTION_ID, f.FLIGHT_DATE, f.PRICE, f.CURRENCY_CODE
 FROM sap."/DMO/FLIGHT" AS f
-JOIN sap."/DMO/CARRIER" AS c ON f.CARRID = c.CARRIER_ID;
+JOIN sap."/DMO/CARRIER" AS c ON f.CARRIER_ID = c.CARRIER_ID
+ORDER BY ALL
+LIMIT 10;
 ```
 
 You can optionally restrict which tables are accessible using the `TABLES` option:
 ```sql
-ATTACH '' AS sap (TYPE sap_rfc, SECRET 'abap_trial', TABLES '/DMO/FLIGHT,/DMO/CARRIER');
+ATTACH '' AS sap (TYPE sap_rfc, SECRET 'my_sap', TABLES '/DMO/FLIGHT,/DMO/CARRIER');
 ```
 
 ### Writing to SAP: the transaction is the SAP LUW
@@ -242,6 +246,7 @@ transaction: between `BEGIN` and `COMMIT` every erpl call to SAP (RFC, BICS, ODP
 `BAPI_TRANSACTION_ROLLBACK`. Statements outside a transaction behave as before and never commit.
 
 ```sql
+-- check:skip-live (writes to SAP)
 BEGIN;
 SELECT TYPE, MESSAGE FROM sap_rfc_invoke('BAPI_FLCUST_CHANGE', {
     'CUSTOMERNUMBER': '00004687',
@@ -262,37 +267,32 @@ Details and caveats (SAP commits before DuckDB, but the two are not atomic; ODP 
 Building extensions for DuckDB can be challenging due to the varying C++ compiler and library ecosystem. This variability often leads to incompatibilities between locally built extensions and the centrally distributed DuckDB binary, primarily due to differences in the Application Binary Interface (ABI).
 
 ### Recommended Approach
-To ensure compatibility and ease of use, we follow a build process similar to that of the DuckDB team. **Our advice is to start with the pre-compiled binaries available in our [GitHub releases](https://github.com/DataZooDE/erpl/releases).** For those interested in building the extension themselves, our [development instructions](./DEVELOPMENT.md) provide detailed guidance.
+To ensure compatibility and ease of use, we follow a build process similar to that of the DuckDB team. **Our advice is to install the pre-compiled binaries from our extension repository, [get.erpl.io](https://get.erpl.io).** For those interested in building the extension themselves, our [development instructions](./DEVELOPMENT.md) provide detailed guidance.
 
 ### Binary Selection
-The assets in each release follow this naming convention:
+DuckDB picks the binary for its own version and platform; there is nothing to choose by hand:
+```sql
+-- check:skip-live (network install)
+INSTALL erpl FROM 'https://get.erpl.io';
+LOAD erpl;
 ```
-erpl-${DUCKDB_VERSION}-extension-{OS}-{ARCH}.tar.gz
-```
-Choose the binary that matches your usage scenario. The table below summarizes the available binaries for various platforms and use cases:
 
-| Usage       | Operating System | Architecture |
-|-------------|------------------|--------------|
-| DuckDB CLI  | Linux            | amd64_gcc4   |
-| Python      | Linux            | amd64        |
-| R           | Linux            | amd64        |
-| Julia       | Linux            | amd64        |
-| Node.js     | Linux            | amd64        |
-| DuckDB CLI  | Windows          | amd64        |
-| Python      | Windows          | amd64        |
-| R           | Windows          | amd64        |
-| Julia       | Windows          | amd64        |
-| Node.js     | Windows          | amd64        |
-| DuckDB CLI  | OSX              | amd64        |
-| Python      | OSX              | amd64        |
-| R           | OSX              | amd64        |
-| Julia       | OSX              | amd64        |
-| Node.js     | OSX              | amd64        |
-| DuckDB CLI  | OSX              | arm64        |
-| Python      | OSX              | arm64        |
-| R           | OSX              | arm64        |
-| Julia       | OSX              | arm64        |
-| Node.js     | OSX              | arm64        |
+Each release is built for these DuckDB versions and platforms ([CHANGELOG.md](./CHANGELOG.md) has the current matrix):
+
+| DuckDB | Platforms |
+|--------|-----------|
+| v1.5.6 | `linux_amd64`, `linux_amd64_musl`, `osx_amd64`, `osx_arm64`, `windows_amd64` |
+| v2.0.1 | `linux_amd64`, `linux_amd64_musl`, `osx_amd64`, `osx_arm64`, `windows_amd64` |
+
+The same binary serves the DuckDB CLI and every client library (Python, R, Node.js, Java, …) of that DuckDB
+version. A DuckDB version or platform outside the table gets "extension not found": check `SELECT version();`
+and `PRAGMA platform;`.
+
+- **Latest release:** `INSTALL erpl FROM 'https://get.erpl.io'` (above).
+- **A pinned release:** `INSTALL erpl FROM 'https://get.erpl.io' VERSION 'v2026.12.06'` installs that tag's build.
+- **Offline:** download `https://get.erpl.io/<duckdb-version>/<platform>/erpl.duckdb_extension.gz`
+  (for a pinned release `https://get.erpl.io/erpl/<release>/<duckdb-version>/<platform>/erpl.duckdb_extension.gz`),
+  unpack it with `gunzip` and `INSTALL '/path/to/erpl.duckdb_extension'`.
 
 [Back to Top](#top)
 
@@ -305,6 +305,7 @@ Installation of the ERPL extension is straightforward. Please note that this ext
 1. **Enable Unsigned Extensions in DuckDB**: Set the `-unsigned` flag as described in the DuckDB documentation.
 2. **Install and Load the ERPL Extension**:
    ```sql
+   -- check:skip-live (example path)
    INSTALL 'path/to/erpl.duckdb_extension';
    LOAD 'erpl';
    ```
@@ -432,6 +433,7 @@ ERPL sends **anonymous usage telemetry** to the EU PostHog instance so we can se
 used, on which platforms, and where they fail. It is on by default and off with either of:
 
 ```sql
+-- check:offline
 SET erpl_telemetry_enabled = false;
 ```
 

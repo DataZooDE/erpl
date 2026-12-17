@@ -5,7 +5,7 @@
 // erpl no longer links libsapnwrfc. Every SDK entry point it uses is resolved at
 // runtime through the table below, so which implementation actually serves a call --
 // SAP's SDK or the pure-Rust erpl-proto shim -- is a runtime decision rather than a
-// link-time one. See ERPL_PROTO_INTEGRATION_PLAN.md.
+// link-time one. See docs/dev/ERPL_PROTO_INTEGRATION_PLAN.md.
 //
 // Both libraries export the same symbol names, so at most one of them can ever be
 // linked or loaded into the global symbol scope; whichever the loader reaches first

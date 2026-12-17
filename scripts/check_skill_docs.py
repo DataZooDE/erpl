@@ -19,12 +19,16 @@ Two modes:
                in the secret-field reference, must be accepted by the sap_rfc secret type
                (checked by creating the secret in :memory:, which needs no SAP).
             4. Every ```sql fence whose first line is `-- check:offline` must run.
+            5. The plugin's version (plugins/erpl/.claude-plugin/plugin.json) must be the newest
+               released version in CHANGELOG.md (`## vYYYY.MM.DD`; `## [Unreleased]` is ignored).
+               Set it in the release commit.
             Exceptions -- parameter and table names, other plugins' skills, other
             extensions' functions -- are listed with a reason in
             scripts/doc_snippets/allowed_names.txt (a trailing `*` matches a prefix).
 
   --live    (needs SAP: the a4h trial, credentials from ERPL_SAP_* like the SQL suites)
-            Executes every ```sql fence of the plugin files, each in a fresh in-memory
+            Executes every ```sql fence of the plugin files, README.md and examples/**/*.md,
+            and every examples/**/*.sql file as one block, each in a fresh in-memory
             database. Unless the fence creates a secret itself, a secret named `my_sap` --
             the name the docs use -- is created first from ERPL_SAP_*. Skipped: fences whose
             first line is `-- check:skip-live (reason)` -- network installs, example hosts,
@@ -48,6 +52,7 @@ build/skill-docs.tsv). Exit: 0 clean, 1 on FAIL or STALE, 2 when DuckDB cannot b
 """
 import argparse
 import fnmatch
+import json
 import os
 import re
 import shlex
@@ -66,8 +71,15 @@ PLUGIN_DIR = "plugins/erpl"
 SKILLS_DIR = PLUGIN_DIR + "/skills"
 COMMANDS_DIR = PLUGIN_DIR + "/commands"
 # Repo docs whose SQL names are checked alongside the plugin: the ones a user (and an
-# assistant) reads as the reference.
+# assistant) reads as the reference. examples/ (its *.md and *.sql) is added by example_files().
 NAME_SCAN_FILES = ["README.md", "API_REFERENCE.md", "TROUBLESHOOTING.md"]
+# Repo docs whose SQL runs in --live next to the plugin's.
+LIVE_SCAN_FILES = ["README.md"]
+EXAMPLES_DIR = "examples"
+PLUGIN_MANIFEST = PLUGIN_DIR + "/.claude-plugin/plugin.json"
+CHANGELOG = "CHANGELOG.md"
+# A released version's heading: `## v2026.12.06 — title` (same-day re-cuts: v2026.12.06.1).
+RELEASE_RE = re.compile(r"^## v(\d{4}\.\d{2}\.\d{2}(?:\.\d+)?)\b", re.MULTILINE)
 # Repo docs whose skill and command references are checked (the plugin's own files always are).
 REFERENCE_SCAN_FILES = ["README.md"]
 # A table whose first column lists sap_rfc secret fields in backticks.
@@ -112,6 +124,34 @@ def plugin_files():
     return out
 
 
+def example_files():
+    """examples/**/*.md and *.sql that git tracks, sorted; a *.sql file is checked as one SQL block.
+    Untracked and ignored scratch files under examples/ are not examples. Without git, every file."""
+    try:
+        listed = subprocess.run(["git", "-c", "safe.directory=*", "ls-files", "-z", "--", EXAMPLES_DIR],
+                                cwd=REPO_ROOT, capture_output=True, text=True, check=True).stdout
+        return sorted(p for p in listed.split("\0") if p.endswith((".md", ".sql")))
+    except (OSError, subprocess.CalledProcessError):
+        pass
+    out = []
+    for base, dirs, files in os.walk(os.path.join(REPO_ROOT, EXAMPLES_DIR)):
+        dirs.sort()
+        out += [rel(os.path.join(base, fn)) for fn in sorted(files) if fn.endswith((".md", ".sql"))]
+    return out
+
+
+def plugin_version_failure():
+    """A detail string when plugin.json's version is not the newest CHANGELOG release, else None."""
+    releases = RELEASE_RE.findall(read(CHANGELOG))
+    want = releases[0] if releases else None
+    got = json.loads(read(PLUGIN_MANIFEST)).get("version")
+    if want is None:
+        return f"no released version (## vYYYY.MM.DD) in {CHANGELOG}"
+    if got != want:
+        return f"version {got} != newest {CHANGELOG} release {want}; set it in the release commit"
+    return None
+
+
 def shipped_skills():
     root = os.path.join(REPO_ROOT, SKILLS_DIR)
     if not os.path.isdir(root):
@@ -140,6 +180,11 @@ def load_allowed(path):
 
 def is_allowed(name, allowed):
     return any(name == a or (a.endswith("*") and fnmatch.fnmatchcase(name, a)) for a in allowed)
+
+
+def as_markdown(path, text):
+    """A *.sql file reads as one ```sql fence, so the Markdown scanners apply to it unchanged."""
+    return "```sql\n" + text + "\n```\n" if path.endswith(".sql") else text
 
 
 def fences(text):
@@ -343,9 +388,9 @@ def main():
     if args.files:
         files = args.files
     elif args.names:
-        files = plugin + [f for f in NAME_SCAN_FILES if os.path.exists(os.path.join(REPO_ROOT, f))]
+        files = plugin + [f for f in NAME_SCAN_FILES if os.path.exists(os.path.join(REPO_ROOT, f))] + example_files()
     else:
-        files = plugin
+        files = plugin + [f for f in LIVE_SCAN_FILES if os.path.exists(os.path.join(REPO_ROOT, f))] + example_files()
 
     allowed = load_allowed(ALLOWED_NAMES_FILE)
     skills, commands = shipped_skills(), shipped_commands()
@@ -361,7 +406,7 @@ def main():
     secret = live_secret() if args.live else ""
 
     for path in files:
-        text = read(path)
+        text = as_markdown(path, read(path))
         if args.names:
             names, refs = scan(text)
             reported = set()
@@ -372,7 +417,7 @@ def main():
                     continue
                 reported.add(name)
                 add("FAIL", path, line, "", f"unknown name {name}")
-            if path.startswith(PLUGIN_DIR + "/") or path in REFERENCE_SCAN_FILES:
+            if path.startswith((PLUGIN_DIR + "/", EXAMPLES_DIR + "/")) or path in REFERENCE_SCAN_FILES:
                 for kind, name, line in refs:
                     names_checked += 1
                     mentioned.add(name)
@@ -415,6 +460,10 @@ def main():
             rc, out, err = db.run(prefix + body)
             add("PASS" if rc == 0 else "FAIL", path, line, first_line(body),
                 "" if rc == 0 else error_line(out, err))
+
+    if args.names:
+        detail = plugin_version_failure()
+        add("FAIL" if detail else "PASS", PLUGIN_MANIFEST, "", "plugin version", detail or "matches CHANGELOG")
 
     if full_scan:
         if args.names:

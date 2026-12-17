@@ -5,4 +5,4 @@
 # the run -- the list is a record of real gaps, not a place for entries to accumulate
 # unchallenged. Remove a line as soon as its gap closes.
 #
-# See ERPL_PROTO_INTEGRATION_PLAN.md, Phase 6.
+# See docs/dev/ERPL_PROTO_INTEGRATION_PLAN.md, Phase 6.

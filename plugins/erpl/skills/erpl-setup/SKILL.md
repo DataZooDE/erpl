@@ -17,7 +17,8 @@ user-invocable: false
 erpl is a DuckDB extension suite that reads SAP data with SQL over RFC. One umbrella extension, `erpl`,
 installs everything: it embeds the SAP NetWeaver RFC SDK and four sub-extensions and extracts them on
 first `LOAD`. Binaries are published to `https://get.erpl.io` per DuckDB release (currently DuckDB v1.5.6
-on linux_amd64, linux_amd64_musl, osx_amd64, osx_arm64 and windows_amd64; CHANGELOG.md has the matrix).
+and v2.0.1, each on linux_amd64, linux_amd64_musl, osx_amd64, osx_arm64 and windows_amd64; CHANGELOG.md
+has the matrix).
 
 | Sub-extension | What it reads | Skill |
 |---|---|---|
@@ -76,8 +77,10 @@ Then run the same `INSTALL`/`LOAD` statements through the client. A successful `
 SELECT extension_name, loaded FROM duckdb_extensions() WHERE extension_name LIKE 'erpl%';
 ```
 
-**Offline or pinned installs:** every GitHub release carries
-`erpl-<duckdb-version>-extension-<os>-<arch>.tar.gz`; unpack and `INSTALL '/path/to/erpl.duckdb_extension'`.
+**Pinned installs:** `INSTALL erpl FROM 'https://get.erpl.io' VERSION 'v2026.12.06'` installs one release.
+**Offline installs:** download `https://get.erpl.io/<duckdb-version>/<platform>/erpl.duckdb_extension.gz`
+(pinned: `https://get.erpl.io/erpl/<release>/<duckdb-version>/<platform>/erpl.duckdb_extension.gz`),
+`gunzip` it and `INSTALL '/path/to/erpl.duckdb_extension'`. GitHub releases carry no binaries.
 
 ## `CREATE SECRET … (TYPE sap_rfc, …)`
 

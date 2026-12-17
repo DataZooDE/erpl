@@ -253,6 +253,7 @@ fi
 # fields and `-- check:offline` fences against the extension just installed.
 echo "[smoke-test] Step 7/7: Checking the Claude Code plugin against the registered surface..."
 if command -v python3 &>/dev/null; then
+    python3 "$PROJ_DIR/scripts/check_md_links.py"
     python3 "$PROJ_DIR/scripts/check_skill_docs.py" --names \
         --duckdb "$CHECK_CLI" --preamble "LOAD erpl;" --home "$SMOKE_HOME" \
         --out "$SMOKE_HOME/skill-docs.tsv"
