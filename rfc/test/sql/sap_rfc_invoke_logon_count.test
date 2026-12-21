@@ -1,0 +1,213 @@
+# name: test/sql/sap_rfc_invoke_logon_count.test
+# description: sap_rfc_invoke opens at most one RFC logon per call (cold and warm),
+#              caches function metadata per DatabaseInstance, releases unconsumed
+#              bind connections on EXPLAIN/PREPARE, isolates multiple invokes in
+#              one query, and honors erpl_rfc_cache_metadata and
+#              PRAGMA sap_rfc_clear_metadata_cache. Regression test for issue #276.
+# group: [rfc]
+
+require erpl_rfc
+
+require-env ERPL_SAP_ASHOST
+
+require-env ERPL_SAP_SYSNR
+
+require-env ERPL_SAP_USER
+
+require-env ERPL_SAP_PASSWORD
+
+require-env ERPL_SAP_CLIENT
+
+require-env ERPL_SAP_LANG
+
+statement ok
+CREATE SECRET abap_trial (
+    TYPE sap_rfc,
+    ASHOST '${ERPL_SAP_ASHOST}',
+    SYSNR '${ERPL_SAP_SYSNR}',
+    CLIENT '${ERPL_SAP_CLIENT}',
+    USER '${ERPL_SAP_USER}',
+    PASSWD '${ERPL_SAP_PASSWORD}',
+    LANG '${ERPL_SAP_LANG}'
+);
+
+# 1. Cold single call on RFC_PING: Bind->Execute handoff -> delta 1 (was 2).
+statement ok
+CREATE OR REPLACE TEMP TABLE stats AS
+SELECT sap_rfc_connections_opened() AS opened, sap_rfc_live_connections() AS live;
+
+query I
+SELECT ok FROM sap_rfc_invoke('RFC_PING');
+----
+true
+
+query II
+SELECT sap_rfc_connections_opened() - (SELECT opened FROM stats),
+       sap_rfc_live_connections() - (SELECT live FROM stats);
+----
+1	0
+
+# 2. Cold EXPLAIN on STFC_CONNECTION: binds with 1 logon, closes it at QueryEnd (0 live), populates cache.
+statement ok
+CREATE OR REPLACE TEMP TABLE stats AS
+SELECT sap_rfc_connections_opened() AS opened, sap_rfc_live_connections() AS live;
+
+statement ok
+EXPLAIN SELECT * FROM sap_rfc_invoke('STFC_CONNECTION', {'REQUTEXT': 'explain-cold'});
+
+query II
+SELECT sap_rfc_connections_opened() - (SELECT opened FROM stats),
+       sap_rfc_live_connections() - (SELECT live FROM stats);
+----
+1	0
+
+# 3. Warm EXPLAIN: cache hit at Bind -> 0 logons opened, 0 live.
+statement ok
+CREATE OR REPLACE TEMP TABLE stats AS
+SELECT sap_rfc_connections_opened() AS opened, sap_rfc_live_connections() AS live;
+
+statement ok
+EXPLAIN SELECT * FROM sap_rfc_invoke('STFC_CONNECTION', {'REQUTEXT': 'explain-warm'});
+
+query II
+SELECT sap_rfc_connections_opened() - (SELECT opened FROM stats),
+       sap_rfc_live_connections() - (SELECT live FROM stats);
+----
+0	0
+
+# 4. Clear metadata cache, then cold single call: Bind->Execute handoff -> delta 1 (was 2).
+statement ok
+PRAGMA sap_rfc_clear_metadata_cache;
+
+statement ok
+CREATE OR REPLACE TEMP TABLE stats AS
+SELECT sap_rfc_connections_opened() AS opened, sap_rfc_live_connections() AS live;
+
+query I
+SELECT ECHOTEXT FROM sap_rfc_invoke('STFC_CONNECTION', {'REQUTEXT': 'cold-call'});
+----
+cold-call
+
+query II
+SELECT sap_rfc_connections_opened() - (SELECT opened FROM stats),
+       sap_rfc_live_connections() - (SELECT live FROM stats);
+----
+1	0
+
+# 5. Warm second call: Bind hits cache (0 logons), Execute opens 1 -> delta 1.
+statement ok
+CREATE OR REPLACE TEMP TABLE stats AS
+SELECT sap_rfc_connections_opened() AS opened, sap_rfc_live_connections() AS live;
+
+query I
+SELECT ECHOTEXT FROM sap_rfc_invoke('STFC_CONNECTION', {'REQUTEXT': 'warm-call'});
+----
+warm-call
+
+query II
+SELECT sap_rfc_connections_opened() - (SELECT opened FROM stats),
+       sap_rfc_live_connections() - (SELECT live FROM stats);
+----
+1	0
+
+# 6. Multiple invokes in one query on a cold cache: 2 logons (1 per call, was 4), 0 live.
+statement ok
+PRAGMA sap_rfc_clear_metadata_cache;
+
+statement ok
+CREATE OR REPLACE TEMP TABLE stats AS
+SELECT sap_rfc_connections_opened() AS opened, sap_rfc_live_connections() AS live;
+
+query II
+SELECT a.ECHOTEXT, b.ok
+FROM sap_rfc_invoke('STFC_CONNECTION', {'REQUTEXT': 'multi'}) AS a
+CROSS JOIN sap_rfc_invoke('RFC_PING') AS b;
+----
+multi	true
+
+query II
+SELECT sap_rfc_connections_opened() - (SELECT opened FROM stats),
+       sap_rfc_live_connections() - (SELECT live FROM stats);
+----
+2	0
+
+# 7. PREPARE does not leave a connection open; EXECUTE uses 1 logon.
+statement ok
+PRAGMA sap_rfc_clear_metadata_cache;
+
+statement ok
+CREATE OR REPLACE TEMP TABLE stats AS
+SELECT sap_rfc_connections_opened() AS opened, sap_rfc_live_connections() AS live;
+
+statement ok
+PREPARE echo_stmt AS SELECT ECHOTEXT FROM sap_rfc_invoke('STFC_CONNECTION', {'REQUTEXT': 'prepared'});
+
+query II
+SELECT sap_rfc_connections_opened() - (SELECT opened FROM stats),
+       sap_rfc_live_connections() - (SELECT live FROM stats);
+----
+1	0
+
+statement ok
+CREATE OR REPLACE TEMP TABLE stats AS
+SELECT sap_rfc_connections_opened() AS opened, sap_rfc_live_connections() AS live;
+
+query I
+EXECUTE echo_stmt;
+----
+prepared
+
+query II
+SELECT sap_rfc_connections_opened() - (SELECT opened FROM stats),
+       sap_rfc_live_connections() - (SELECT live FROM stats);
+----
+1	0
+
+# 8. Disabling metadata cache causes EXPLAIN to open a connection every time.
+statement ok
+SET erpl_rfc_cache_metadata = false;
+
+statement ok
+CREATE OR REPLACE TEMP TABLE stats AS
+SELECT sap_rfc_connections_opened() AS opened, sap_rfc_live_connections() AS live;
+
+statement ok
+EXPLAIN SELECT * FROM sap_rfc_invoke('STFC_CONNECTION', {'REQUTEXT': 'nocache-1'});
+
+query II
+SELECT sap_rfc_connections_opened() - (SELECT opened FROM stats),
+       sap_rfc_live_connections() - (SELECT live FROM stats);
+----
+1	0
+
+statement ok
+CREATE OR REPLACE TEMP TABLE stats AS
+SELECT sap_rfc_connections_opened() AS opened, sap_rfc_live_connections() AS live;
+
+statement ok
+EXPLAIN SELECT * FROM sap_rfc_invoke('STFC_CONNECTION', {'REQUTEXT': 'nocache-2'});
+
+query II
+SELECT sap_rfc_connections_opened() - (SELECT opened FROM stats),
+       sap_rfc_live_connections() - (SELECT live FROM stats);
+----
+1	0
+
+# Re-enable cache and confirm a fresh call warms it again with 1 logon (Bind->Execute handoff).
+statement ok
+SET erpl_rfc_cache_metadata = true;
+
+statement ok
+CREATE OR REPLACE TEMP TABLE stats AS
+SELECT sap_rfc_connections_opened() AS opened, sap_rfc_live_connections() AS live;
+
+query I
+SELECT ECHOTEXT FROM sap_rfc_invoke('STFC_CONNECTION', {'REQUTEXT': 'rewarmed'});
+----
+rewarmed
+
+query II
+SELECT sap_rfc_connections_opened() - (SELECT opened FROM stats),
+       sap_rfc_live_connections() - (SELECT live FROM stats);
+----
+1	0

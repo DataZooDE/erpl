@@ -1134,10 +1134,18 @@ RfcFieldDesc::RfcFieldDesc(const RFC_FIELD_DESC& sap_desc) : _desc_handle(sap_de
                 }
 
                 auto str_value = csv_value.GetValue<std::string>();
-                if (str_value.find_first_not_of(' ') == std::string::npos) {
+                if (_rfc_type == RFCTYPE_INT1) {
+                    // ABAP INT1 is unsigned (0..255): do NOT normalize trailing minus.
+                    if (str_value.find_first_not_of(' ') == std::string::npos) {
+                        return Value(target);
+                    }
+                    return Value(str_value).DefaultCastAs(target);
+                }
+                auto normalized = NormalizeAbapSignedNumeric(std::move(str_value));
+                if (normalized.empty()) {
                     return Value(target);
                 }
-                return Value(str_value).DefaultCastAs(target);
+                return Value(normalized).DefaultCastAs(target);
             }
             default:
                 // Everything still reaching this point is declared VARCHAR
@@ -1407,6 +1415,15 @@ RfcFieldDesc::RfcFieldDesc(const RFC_FIELD_DESC& sap_desc) : _desc_handle(sap_de
         // The SDK has now built its global repository, so its teardown is
         // registered and ours can be ordered ahead of it (issue #112).
         EnsureSdkExitGuardInstalled();
+    }
+
+    RfcFunction::RfcFunction(std::string function_name, RFC_FUNCTION_DESC_HANDLE desc_handle,
+                             std::shared_ptr<RfcConnection> connection)
+        : _function_name(std::move(function_name)), _connection(std::move(connection)), _desc_handle(desc_handle)
+    {
+        if (_desc_handle == NULL) {
+            throw std::runtime_error("Error constructing RfcFunction: cached function description handle is null");
+        }
     }
 
     RfcFunction::~RfcFunction() noexcept
@@ -2342,20 +2359,27 @@ RfcFieldDesc::RfcFieldDesc(const RFC_FIELD_DESC& sap_desc) : _desc_handle(sap_de
         return ss.str();
     }
 
+    std::shared_ptr<RfcResultSet> RfcResultSet::InvokeFunction(std::shared_ptr<RfcFunction> func,
+                                                               std::vector<Value> &function_arguments,
+                                                               std::string result_path)
+    {
+        auto invocation = function_arguments.size() > 0
+                            ? func->BeginInvocation(function_arguments)
+                            : func->BeginInvocation();
+
+        auto result_set = result_path.empty() == false
+                            ? invocation->Invoke(result_path)
+                            : invocation->Invoke();
+        return result_set;
+    }
+
     std::shared_ptr<RfcResultSet> RfcResultSet::InvokeFunction(std::shared_ptr<RfcConnection> connection,
                                                                std::string function_name,
                                                                std::vector<Value> &function_arguments,
                                                                std::string result_path)
     {
         auto func = std::make_shared<RfcFunction>(connection, function_name);
-        auto invocation = function_arguments.size() > 0 
-                            ? func->BeginInvocation(function_arguments) 
-                            : func->BeginInvocation();
-    
-        auto result_set = result_path.empty() == false 
-                            ? invocation->Invoke(result_path)
-                            : invocation->Invoke();
-        return result_set;
+        return InvokeFunction(std::move(func), function_arguments, std::move(result_path));
     }
 
     std::shared_ptr<RfcResultSet> RfcResultSet::InvokeFunction(std::shared_ptr<RfcConnection> connection,

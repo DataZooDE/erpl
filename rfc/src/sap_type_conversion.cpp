@@ -382,12 +382,13 @@ namespace duckdb
     */
     Value decfloat2double(std::string dec_str)
     {
-        // SAP's text for a DECFLOAT: plain or E-notation, sign leading.
+        // SAP's text for a DECFLOAT: plain or E-notation, sign leading or trailing.
         StringUtil::Trim(dec_str);
-        if (dec_str.empty()) {
+        auto normalized = NormalizeAbapSignedNumeric(std::move(dec_str));
+        if (normalized.empty()) {
             return Value(LogicalType::DOUBLE);
         }
-        return Value(dec_str).DefaultCastAs(LogicalType::DOUBLE);
+        return Value(normalized).DefaultCastAs(LogicalType::DOUBLE);
     }
 
     Value tims2duck(std::string &tims_str)
@@ -526,6 +527,61 @@ namespace duckdb
         return date_time + "," + fraction;
     }
 
+    static bool IsUnsignedNumericBody(const std::string &s, size_t len)
+    {
+        size_t i = 0;
+        size_t digits_before = 0;
+        while (i < len && s[i] >= '0' && s[i] <= '9') {
+            i++;
+            digits_before++;
+        }
+        size_t digits_after = 0;
+        if (i < len && s[i] == '.') {
+            i++;
+            while (i < len && s[i] >= '0' && s[i] <= '9') {
+                i++;
+                digits_after++;
+            }
+        }
+        if (digits_before == 0 && digits_after == 0) {
+            return false;
+        }
+        if (i < len && (s[i] == 'e' || s[i] == 'E')) {
+            i++;
+            if (i < len && (s[i] == '+' || s[i] == '-')) {
+                i++;
+            }
+            size_t exp_digits = 0;
+            while (i < len && s[i] >= '0' && s[i] <= '9') {
+                i++;
+                exp_digits++;
+            }
+            if (exp_digits == 0) {
+                return false;
+            }
+        }
+        return i == len;
+    }
+
+    std::string NormalizeAbapSignedNumeric(std::string s)
+    {
+        size_t start = s.find_first_not_of(' ');
+        if (start == std::string::npos) {
+            return std::string();
+        }
+        size_t end = s.find_last_not_of(' ');
+        s = s.substr(start, end - start + 1);
+        // Only relocate a trailing '-' when the preceding text is a well-formed
+        // unsigned numeric literal. Malformed or SAP-truncated text such as
+        // "-", "--", "+2-", "-2-", or "*768-" stays verbatim so downstream error
+        // messages report the exact SAP payload.
+        if (s.size() > 1 && s.back() == '-' && IsUnsignedNumericBody(s, s.size() - 1)) {
+            s.pop_back();
+            s.insert(s.begin(), '-');
+        }
+        return s;
+    }
+
     Value bcd2duck(std::string &bcd_str, unsigned int length, unsigned int decimals)
     {
         if (bcd_str.empty()) {
@@ -538,23 +594,15 @@ namespace duckdb
             bcd_str = bcd_str.substr(0, pos);
         }
 
-        // An all-blank cell is SAP's "no value" for a numeric field. Falling
-        // through would reach DefaultCastAs and throw
-        // "Could not convert string \"  \" to DECIMAL(p,s)", aborting the whole
-        // scan; NULL is both correct and consistent with the empty case above.
-        if (bcd_str.find_first_not_of(' ') == std::string::npos) {
+        // An all-blank cell is SAP's "no value" for a numeric field; negative
+        // values carry a trailing '-'. Invalid forms ("--", "+2-", "-2-") are
+        // left unchanged so DefaultCastAs rejects them.
+        auto normalized = NormalizeAbapSignedNumeric(std::move(bcd_str));
+        if (normalized.empty()) {
             return Value();
         }
 
-        // Check if it is a negative bcd and the last character 
-        // is of the decimal is '-'
-        if (!bcd_str.empty() && bcd_str.back() == '-') {
-            bcd_str.pop_back();
-            ltrim(bcd_str);
-            bcd_str.insert(bcd_str.begin(), '-');
-        }
-
-        auto str_val = Value(bcd_str);
+        auto str_val = Value(normalized);
         auto dec_typ = LogicalType::DECIMAL(length, decimals);
         auto dec_val = str_val.DefaultCastAs(dec_typ);
 

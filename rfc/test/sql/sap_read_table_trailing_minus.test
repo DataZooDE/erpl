@@ -1,0 +1,47 @@
+# name: test/sql/sap_read_table_trailing_minus.test
+# description: RFC_READ_TABLE formats negative ABAP signed numeric values with a trailing minus
+#              (e.g. T006-EXP10 = '   2-'). ConvertCsvValue must normalize trailing minus to a
+#              leading minus for signed numeric types. Regression test for issue #275.
+# group: [rfc]
+
+require erpl_rfc
+
+require-env ERPL_SAP_ASHOST
+
+require-env ERPL_SAP_SYSNR
+
+require-env ERPL_SAP_USER
+
+require-env ERPL_SAP_PASSWORD
+
+require-env ERPL_SAP_CLIENT
+
+require-env ERPL_SAP_LANG
+
+statement ok
+CREATE SECRET abap_trial (
+    TYPE sap_rfc,
+    ASHOST '${ERPL_SAP_ASHOST}',
+    SYSNR '${ERPL_SAP_SYSNR}',
+    CLIENT '${ERPL_SAP_CLIENT}',
+    USER '${ERPL_SAP_USER}',
+    PASSWD '${ERPL_SAP_PASSWORD}',
+    LANG '${ERPL_SAP_LANG}'
+);
+
+statement ok
+CREATE TABLE t006_exp AS
+SELECT MSEHI, EXP10
+FROM sap_read_table('T006',
+    COLUMNS=['MSEHI', 'EXP10'],
+    FILTER='MSEHI IN (''2M'', ''4G'', ''4O'', ''4T'', ''A93'')');
+
+query I
+SELECT typeof(EXP10) FROM t006_exp LIMIT 1;
+----
+SMALLINT
+
+query I
+SELECT count(*) > 0 AND bool_and(EXP10 < 0) FROM t006_exp;
+----
+true

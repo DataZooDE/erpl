@@ -148,6 +148,8 @@ bool GetRfcStrictTypeCheck();
     {
         public:
             RfcFunction(std::shared_ptr<RfcConnection> &connection, std::string function_name);
+            RfcFunction(std::string function_name, RFC_FUNCTION_DESC_HANDLE desc_handle,
+                        std::shared_ptr<RfcConnection> connection = nullptr);
             ~RfcFunction() noexcept;
 
             RFC_FUNCTION_DESC_HANDLE GetDescriptionHandle() const;
@@ -297,6 +299,12 @@ bool GetRfcStrictTypeCheck();
             // table function can bind without calling SAP (see scanner_invoke.cpp).
             static std::pair<std::vector<std::string>, std::vector<LogicalType>> InferResultSchema(
                 RfcFunction &function, const std::string &path);
+
+            static std::shared_ptr<RfcResultSet> InvokeFunction(
+                std::shared_ptr<RfcFunction> func,
+                std::vector<Value> &function_arguments,
+                std::string result_path
+            );
 
             static std::shared_ptr<RfcResultSet> InvokeFunction(
                 std::shared_ptr<RfcConnection> connection,

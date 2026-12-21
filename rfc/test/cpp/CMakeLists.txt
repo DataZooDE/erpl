@@ -33,6 +33,7 @@ set(TEST_SOURCES
     test_select_supported_args.cpp
     test_rfc_api_dispatch.cpp
     test_luw.cpp
+    test_metadata_cache.cpp
     test_main.cpp
 )
 
