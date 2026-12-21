@@ -156,7 +156,10 @@ TEST_CASE("RfcMetadataCache is scoped per DatabaseInstance and respects clear/se
 	cache1->Put(key, MakeFakeDesc(0x3333));
 	auto res = con1.Query("PRAGMA sap_rfc_clear_metadata_cache");
 	REQUIRE_FALSE(res->HasError());
-	REQUIRE(res->GetValue(0, 0) == Value::UBIGINT(1));
+	auto chunk = res->Fetch();
+	REQUIRE(chunk);
+	REQUIRE(chunk->size() == 1);
+	REQUIRE(chunk->GetValue(0, 0) == Value::UBIGINT(1));
 	REQUIRE(cache1->Size() == 0);
 	REQUIRE(cache2->Size() == 1);
 }
