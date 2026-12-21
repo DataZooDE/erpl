@@ -1,11 +1,14 @@
 #include "duckdb.hpp"
 #include "sap_luw.hpp"
+#include "sap_metadata_cache.hpp"
 #include "sap_rfc_unit.hpp"
 #include "scanner_invoke.hpp"
 #include "sap_secret.hpp"
 #include "telemetry.hpp"
 #include "erpl_telemetry.hpp"
 #include "duckdb_compat.hpp"
+
+#include <thread>
 
 namespace duckdb
 {
@@ -101,9 +104,34 @@ namespace duckdb
 
         // Metadata only: the function description (RfcGetFunctionDesc) and a local
         // adaptation of the arguments, so a wrong argument still fails at bind.
+        // On a DB-scoped metadata cache hit we skip connecting at bind altogether.
+        // On a miss outside BEGIN ... COMMIT we stash the opened connection in a
+        // per-ClientContext handoff so Execute reuses it (1 logon even when cold).
         // Inside BEGIN ... COMMIT this is the transaction's SAP session (see sap_luw.hpp).
-        auto connection = ConnectInContext(context, input);
-        auto function = std::make_shared<RfcFunction>(connection, bind_data->function_name);
+        auto auth = GetAuthParamsFromContext(context, bind_data->secret_name);
+        const bool in_luw = InExplicitTransaction(context);
+        const bool cache_enabled = RfcMetadataCache::IsEnabled(context);
+        const auto backend = GetResolvedRfcBackend();
+        const auto target_key = RfcMetadataCache::BuildTargetKey(auth, backend);
+        const auto entry_key = RfcMetadataCache::BuildEntryKey(target_key, bind_data->function_name);
+
+        std::shared_ptr<RfcConnection> bind_connection;
+        std::shared_ptr<RfcFunction> function;
+        RFC_FUNCTION_DESC_HANDLE cached_desc = nullptr;
+        auto metadata_cache = cache_enabled ? RfcMetadataCache::Lookup(context, true) : nullptr;
+        if (metadata_cache) {
+            cached_desc = metadata_cache->Get(entry_key);
+        }
+
+        if (cached_desc != nullptr) {
+            function = std::make_shared<RfcFunction>(bind_data->function_name, cached_desc);
+        } else {
+            bind_connection = ConnectInContext(context, auth);
+            function = std::make_shared<RfcFunction>(bind_connection, bind_data->function_name);
+            if (metadata_cache) {
+                metadata_cache->Put(entry_key, function->GetDescriptionHandle());
+            }
+        }
         {
             auto args = bind_data->arguments;
             auto invocation = args.empty() ? function->BeginInvocation() : function->BeginInvocation(args);
@@ -120,6 +148,16 @@ namespace duckdb
         if (bind_data->ok_only) {
             names.emplace_back("ok");
             return_types.push_back(LogicalType::BOOLEAN);
+        }
+
+        // Release `function` before stashing so the handoff is the sole owner of
+        // `bind_connection`. If Execute never runs (EXPLAIN, PREPARE, error,
+        // cancel), QueryEnd / TransactionCommit / destructor closes it.
+        function.reset();
+        if (bind_connection && !in_luw) {
+            auto handoff = RfcBindConnectionHandoff::Lookup(context, true);
+            handoff->Stash(bind_data.get(), std::move(bind_connection), RfcAuthFingerprint(auth, backend),
+                           std::this_thread::get_id(), backend);
         }
 
         return std::move(bind_data);
@@ -158,8 +196,44 @@ namespace duckdb
         erpl_telemetry::ScopedFeature feat_timer(feat);
         std::shared_ptr<RfcResultSet> result_set;
         try {
-            auto connection = ConnectInContext(context, auth);
-            result_set = RfcResultSet::InvokeFunction(connection, bind_data.function_name, args, bind_data.path);
+            const bool in_luw = InExplicitTransaction(context);
+            const auto backend = GetResolvedRfcBackend();
+            std::shared_ptr<RfcConnection> connection;
+            if (!in_luw) {
+                auto existing_luw = RfcLuwState::Lookup(context, false);
+                if (existing_luw) {
+                    existing_luw->RaisePendingError();
+                }
+                auto handoff = RfcBindConnectionHandoff::Lookup(context, false);
+                if (handoff) {
+                    connection = handoff->Take(input.bind_data.get(), RfcAuthFingerprint(auth, backend),
+                                               std::this_thread::get_id(), backend);
+                }
+            }
+            if (!connection) {
+                connection = ConnectInContext(context, auth);
+            }
+
+            const bool cache_enabled = RfcMetadataCache::IsEnabled(context);
+            auto metadata_cache = cache_enabled ? RfcMetadataCache::Lookup(context, true) : nullptr;
+            std::string entry_key;
+            RFC_FUNCTION_DESC_HANDLE cached_desc = nullptr;
+            if (metadata_cache) {
+                entry_key = RfcMetadataCache::BuildEntryKey(RfcMetadataCache::BuildTargetKey(auth, backend),
+                                                            bind_data.function_name);
+                cached_desc = metadata_cache->Get(entry_key);
+            }
+
+            std::shared_ptr<RfcFunction> func;
+            if (cached_desc != nullptr) {
+                func = std::make_shared<RfcFunction>(bind_data.function_name, cached_desc, std::move(connection));
+            } else {
+                func = std::make_shared<RfcFunction>(connection, bind_data.function_name);
+                if (metadata_cache) {
+                    metadata_cache->Put(entry_key, func->GetDescriptionHandle());
+                }
+            }
+            result_set = RfcResultSet::InvokeFunction(std::move(func), args, bind_data.path);
         } catch (...) {
             feat_timer.Cancel();
             erpl_telemetry::CaptureError(erpl_telemetry::error_class::kRfcError,

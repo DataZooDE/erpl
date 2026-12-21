@@ -802,3 +802,79 @@ TEST_CASE("An initial TIMS is midnight, not NULL (issue #255 audit, decision)",
     REQUIRE(tims2duck(blank).IsNull());
     REQUIRE(RfcType::FromTypeName("TIMS", 6, 0).ConvertCsvValue(Value("000000")) == Value::TIME(dtime_t(0)));
 }
+
+TEST_CASE("NormalizeAbapSignedNumeric handles trailing minus and rejects malformed signs (issue #275)",
+          "[sap_type_conversion][issue275]") {
+    REQUIRE(NormalizeAbapSignedNumeric("") == "");
+    REQUIRE(NormalizeAbapSignedNumeric("     ") == "");
+    REQUIRE(NormalizeAbapSignedNumeric("   2-") == "-2");
+    REQUIRE(NormalizeAbapSignedNumeric("   2-   ") == "-2");
+    REQUIRE(NormalizeAbapSignedNumeric(" 123.45- ") == "-123.45");
+    REQUIRE(NormalizeAbapSignedNumeric("  42  ") == "42");
+    REQUIRE(NormalizeAbapSignedNumeric(" -42 ") == "-42");
+    REQUIRE(NormalizeAbapSignedNumeric(" +42 ") == "+42");
+    REQUIRE(NormalizeAbapSignedNumeric("1.5E+03-") == "-1.5E+03");
+    REQUIRE(NormalizeAbapSignedNumeric("1.5E-03-") == "-1.5E-03");
+    REQUIRE(NormalizeAbapSignedNumeric("1.5E-03") == "1.5E-03");
+    REQUIRE(NormalizeAbapSignedNumeric(" .5- ") == "-.5");
+    // Malformed sign combinations and SAP overflow markers must NOT be mangled.
+    REQUIRE(NormalizeAbapSignedNumeric("-") == "-");
+    REQUIRE(NormalizeAbapSignedNumeric("--") == "--");
+    REQUIRE(NormalizeAbapSignedNumeric("+2-") == "+2-");
+    REQUIRE(NormalizeAbapSignedNumeric("-2-") == "-2-");
+    REQUIRE(NormalizeAbapSignedNumeric("*768-") == "*768-");
+    REQUIRE(NormalizeAbapSignedNumeric("12-3-") == "12-3-");
+    REQUIRE(NormalizeAbapSignedNumeric("abc-") == "abc-");
+    REQUIRE(NormalizeAbapSignedNumeric(".-") == ".-");
+    REQUIRE(NormalizeAbapSignedNumeric("1E-") == "1E-");
+}
+
+TEST_CASE("ConvertCsvValue handles trailing minus on signed numeric types and keeps INT1 unsigned (issue #275)",
+          "[sap_function][issue275]") {
+    // Signed integers: INT2, INT, INT8
+    auto int2 = RfcType::FromTypeName("INT2", 2, 0);
+    REQUIRE(int2.ConvertCsvValue(Value("   2-")) == Value::SMALLINT(-2));
+    REQUIRE(int2.ConvertCsvValue(Value("   6-")) == Value::SMALLINT(-6));
+    REQUIRE(int2.ConvertCsvValue(Value("   0 ")) == Value::SMALLINT(0));
+    REQUIRE(int2.ConvertCsvValue(Value("     ")).IsNull());
+    REQUIRE_THROWS(int2.ConvertCsvValue(Value("-")));
+    REQUIRE_THROWS(int2.ConvertCsvValue(Value("--")));
+    REQUIRE_THROWS(int2.ConvertCsvValue(Value("+2-")));
+    REQUIRE_THROWS(int2.ConvertCsvValue(Value("-2-")));
+    REQUIRE_THROWS_WITH(int2.ConvertCsvValue(Value("*768-")), Catch::Contains("*768-"));
+
+    auto int4 = RfcType::FromTypeName("INT4", 4, 0);
+    REQUIRE(int4.ConvertCsvValue(Value("  42-")) == Value::BIGINT(-42));
+    REQUIRE_THROWS(int4.ConvertCsvValue(Value("+42-")));
+
+    auto int8 = RfcType::FromTypeName("INT8", 8, 0);
+    REQUIRE(int8.ConvertCsvValue(Value(" 9876543210-")) == Value::BIGINT(-9876543210LL));
+    REQUIRE_THROWS(int8.ConvertCsvValue(Value("-9-")));
+
+    // Signed floating point: FLOAT, DECF16, DECF34
+    auto flt = RfcType::FromTypeName("FLTP", 8, 0);
+    REQUIRE(flt.ConvertCsvValue(Value(" 123.45-")) == Value::DOUBLE(-123.45));
+    REQUIRE_THROWS(flt.ConvertCsvValue(Value("+1.5-")));
+
+    for (const char *name : {"DECF16", "DECF34"}) {
+        INFO("DDIC " << name);
+        auto decf = RfcType::FromTypeName(name, 16, 0);
+        REQUIRE(decf.ConvertCsvValue(Value(" 123.45-")) == Value::DOUBLE(-123.45));
+        REQUIRE(decf.ConvertCsvValue(Value(" 1.5E+02-")) == Value::DOUBLE(-150.0));
+        REQUIRE_THROWS(decf.ConvertCsvValue(Value("+2-")));
+        REQUIRE_THROWS(decf.ConvertCsvValue(Value("-2-")));
+    }
+
+    // Packed decimal: BCD (reject malformed signs too)
+    auto bcd = RfcType::FromTypeName("DEC", 7, 2);
+    REQUIRE(bcd.ConvertCsvValue(Value(" 123.45- ")) == Value("-123.45").DefaultCastAs(bcd.CreateDuckDbType()));
+    REQUIRE_THROWS(bcd.ConvertCsvValue(Value("--")));
+    REQUIRE_THROWS(bcd.ConvertCsvValue(Value("+2-")));
+    REQUIRE_THROWS(bcd.ConvertCsvValue(Value("-2-")));
+
+    // Unsigned INT1 must NOT move trailing minus
+    auto int1 = RfcType::FromTypeName("INT1", 1, 0);
+    REQUIRE(int1.ConvertCsvValue(Value("  255 ")) == Value::UTINYINT(255));
+    REQUIRE(int1.ConvertCsvValue(Value("     ")).IsNull());
+    REQUIRE_THROWS(int1.ConvertCsvValue(Value("   2-")));
+}

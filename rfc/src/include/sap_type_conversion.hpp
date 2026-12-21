@@ -27,6 +27,11 @@ namespace duckdb
     Value dats2duck(std::string &dats_str);
     Value tims2duck(std::string &tims_str);
     void ltrim(std::string &s);
+    // Trims leading/trailing ASCII spaces and moves a single trailing '-'
+    // (ABAP's text form for negative numbers, e.g. '   2-' -> "-2") to the front.
+    // Returns empty for empty/all-space input. Leaves invalid forms like "-",
+    // "--", "+2-", or "-2-" untouched so downstream casting rejects them.
+    std::string NormalizeAbapSignedNumeric(std::string s);
     Value bcd2duck(std::string &bcd_str, unsigned int length, unsigned int decimals);
 
     // RFC_READ_TABLE renders RAW / LRAW / RAWSTRING / RSTR columns as upper-case

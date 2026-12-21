@@ -29,6 +29,7 @@
 #include "erpl_telemetry.hpp"
 #include "sap_connection.hpp"
 #include "sap_function.hpp"
+#include "sap_metadata_cache.hpp"
 #include "sap_secret.hpp"
 #include "sap_storage.hpp"
 #include "erpl_tracing.hpp"
@@ -397,6 +398,16 @@ namespace duckdb {
             Value(""),
             OnRfcReadTableDelimiter);
 
+        config.AddExtensionOption(
+            "erpl_rfc_cache_metadata",
+            "When true (default), sap_rfc_invoke caches RFC function description handles per "
+            "DatabaseInstance and target connection (excluding secrets) so repeated calls and "
+            "EXPLAIN/DESCRIBE skip re-connecting and re-fetching metadata. Set to false to "
+            "always fetch metadata from SAP. Clear cached entries with PRAGMA "
+            "sap_rfc_clear_metadata_cache.",
+            LogicalType::BOOLEAN,
+            Value(true));
+
 
         RegisterSapSecretType(loader);
     }
@@ -650,6 +661,10 @@ namespace duckdb {
             "Re-reads sapnwrfc.ini so destination changes take effect without restarting the "
             "process.",
             {"PRAGMA sap_rfc_reload_ini_file;"});
+        RegisterDocumentedPragma(loader, CreateRfcClearMetadataCachePragma(),
+            "Clears the database-scoped RFC function metadata cache populated by sap_rfc_invoke "
+            "and returns the number of cleared entries.",
+            {"PRAGMA sap_rfc_clear_metadata_cache;"});
     }
     
     static void LoadInternal(ExtensionLoader &loader)
