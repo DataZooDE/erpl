@@ -24,6 +24,11 @@ SET erpl_telemetry_enabled = false;   -- DuckDB setting (per session)
 export DATAZOO_DISABLE_TELEMETRY=1     # environment (1|true|yes)
 ```
 
+With `enable_external_access = false` the extension sends no telemetry either, whether the setting was made when the
+database was opened or later.
+
+Nothing is sent when a CI environment is detected, unless `DATAZOO_TELEMETRY_IN_CI=1` is set.
+
 ## The guarantee: bounded, enumerated, non-PII
 
 Every property we send is **either** a constant drawn from a small, code-controlled
