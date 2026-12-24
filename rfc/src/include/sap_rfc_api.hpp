@@ -164,6 +164,21 @@ RfcBackend GetResolvedRfcBackend();
 // which is stable enough to assert on in tests.
 const string &GetRfcBackendDescription();
 
+// Optional erpl-proto wire-tap C ABI (absent on stock SAP NW RFC SDK builds).
+struct RfcWireTapApi {
+	int (*set)(int enabled, unsigned int max_frames) = nullptr;
+	int (*status)(unsigned int *out_count, unsigned int *out_capacity) = nullptr;
+	void (*clear)() = nullptr;
+	char *(*snapshot_json)() = nullptr;
+	void (*free_string)(char *ptr) = nullptr;
+
+	bool supported() const {
+		return set && status && clear && snapshot_json && free_string;
+	}
+};
+
+const RfcWireTapApi &GetRfcWireTapApi();
+
 } // namespace duckdb
 
 #ifndef ERPL_RFC_API_IMPLEMENTATION
