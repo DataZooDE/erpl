@@ -88,8 +88,8 @@ std::string PragmaWireCaptureClear(ClientContext &, const FunctionParameters &) 
 }
 
 unique_ptr<FunctionData> StatusBind(ClientContext &, TableFunctionBindInput &, vector<LogicalType> &return_types,
-                                    vector<string> &names) {
-	names = {"supported", "enabled", "buffered_frames", "capacity", "backend"};
+                                    duckdb_compat::BindNames &names) {
+	duckdb_compat::AssignBindNames(names, {"supported", "enabled", "buffered_frames", "capacity", "backend"});
 	return_types = {LogicalType::BOOLEAN, LogicalType::BOOLEAN, LogicalType::UBIGINT, LogicalType::UBIGINT,
 	                LogicalType::VARCHAR};
 	return make_uniq<TableFunctionData>();
@@ -123,9 +123,10 @@ void StatusScan(ClientContext &, TableFunctionInput &data, DataChunk &output) {
 }
 
 unique_ptr<FunctionData> TraceBind(ClientContext &, TableFunctionBindInput &, vector<LogicalType> &return_types,
-                                   vector<string> &names) {
-	names = {"seq",           "timestamp_ms", "elapsed_us", "direction",        "layer",       "function_name",
-	         "raw_bytes",     "wire_bytes",   "compressed", "compression_ratio", "fields_json", "hex_preview"};
+                                   duckdb_compat::BindNames &names) {
+	duckdb_compat::AssignBindNames(
+	    names, {"seq", "timestamp_ms", "elapsed_us", "direction", "layer", "function_name", "raw_bytes", "wire_bytes",
+	            "compressed", "compression_ratio", "fields_json", "hex_preview"});
 	return_types = {LogicalType::UBIGINT, LogicalType::UBIGINT, LogicalType::UBIGINT, LogicalType::VARCHAR,
 	                LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::UBIGINT, LogicalType::UBIGINT,
 	                LogicalType::BOOLEAN, LogicalType::DOUBLE,  LogicalType::VARCHAR, LogicalType::VARCHAR};
