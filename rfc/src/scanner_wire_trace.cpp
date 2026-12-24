@@ -75,7 +75,8 @@ std::string PragmaWireCapture(ClientContext &, const FunctionParameters &paramet
 		max_frames = static_cast<unsigned int>(v);
 	}
 	tap.set(enabled ? 1 : 0, max_frames);
-	return StringUtil::Format("Wire capture %s", enabled ? "enabled" : "disabled");
+	return StringUtil::Format("SELECT %s AS enabled, 'Wire capture %s' AS status", enabled ? "true" : "false",
+	                          enabled ? "enabled" : "disabled");
 }
 
 std::string PragmaWireCaptureClear(ClientContext &, const FunctionParameters &) {
@@ -83,7 +84,7 @@ std::string PragmaWireCaptureClear(ClientContext &, const FunctionParameters &) 
 	if (tap.supported()) {
 		tap.clear();
 	}
-	return "Wire capture buffer cleared";
+	return "SELECT true AS cleared";
 }
 
 unique_ptr<FunctionData> StatusBind(ClientContext &, TableFunctionBindInput &, vector<LogicalType> &return_types,

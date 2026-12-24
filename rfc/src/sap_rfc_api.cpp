@@ -176,7 +176,6 @@ RfcApi ResolveApi(const LibraryHandle &library) {
 }
 
 #ifdef ERPL_RFC_PROTO_LINKED
-#ifdef ERPL_RFC_PROTO_LINKED
 extern "C" {
 int erpl_proto_wire_tap_set(int enabled, unsigned int max_frames);
 int erpl_proto_wire_tap_status(unsigned int *out_count, unsigned int *out_capacity);
