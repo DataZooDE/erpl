@@ -26,7 +26,7 @@
 #include "sap_rfc_api.hpp"
 #include "sap_rfc.hpp"
 
-#include "telemetry.hpp"
+#include "telemetry_duckdb.hpp"
 #include "erpl_telemetry.hpp"
 #include "sap_connection.hpp"
 #include "sap_function.hpp"
@@ -729,6 +729,8 @@ namespace duckdb {
 
         loader.SetDescription("SAP RFC connectivity for DuckDB — read tables, invoke function modules, and browse SAP metadata directly via the RFC protocol.");
 
+        // Before any event: none is sent while enable_external_access is false.
+        FollowExternalAccess(loader.GetDatabaseInstance());
         erpl_telemetry::InitProduct();
         PostHogTelemetry::Instance().CaptureExtensionLoad("erpl_rfc");
 

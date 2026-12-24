@@ -49,6 +49,13 @@ TEST_CASE("Test finding mac address", "[telemetry]")
 // exactly what would be POSTed to the default PostHog project.
 TEST_CASE("erpl telemetry emits schema-2 envelope + events", "[telemetry_verify]")
 {
+    // The transport below is a recorder; opt in: the library is silent in CI otherwise
+#ifdef _WIN32
+    _putenv_s("DATAZOO_TELEMETRY_IN_CI", "1");
+#else
+    setenv("DATAZOO_TELEMETRY_IN_CI", "1", 1);
+#endif
+    PostHogTelemetry::ResetDetectionCacheForTesting();
     auto &t = PostHogTelemetry::Instance();
     t.ResetShutdownForTesting();
     t.SetEnabled(true);
