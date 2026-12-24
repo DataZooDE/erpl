@@ -22,6 +22,7 @@
 #include "scanner_describe_fields.hpp"
 #include "scanner_read_table.hpp"
 #include "scanner_rfc_authorizations.hpp"
+#include "scanner_wire_trace.hpp"
 #include "sap_rfc_api.hpp"
 #include "sap_rfc.hpp"
 
@@ -665,6 +666,34 @@ namespace duckdb {
             "Clears the database-scoped RFC function metadata cache populated by sap_rfc_invoke "
             "and returns the number of cleared entries.",
             {"PRAGMA sap_rfc_clear_metadata_cache;"});
+        RegisterDocumentedPragma(loader, CreateRfcWireCapturePragma(),
+            "Enables or disables the opt-in redacted in-memory erpl-proto wire-tap ring buffer.",
+            {"PRAGMA sap_rfc_wire_capture(true);", "PRAGMA sap_rfc_wire_capture(false);"}, {"enabled"});
+        RegisterDocumentedPragma(loader, CreateRfcWireCaptureClearPragma(),
+            "Clears buffered frames from the erpl-proto wire-tap ring buffer.",
+            {"PRAGMA sap_rfc_wire_capture_clear;"});
+        {
+            CreateTableFunctionInfo info(CreateRfcWireCaptureStatusFunction());
+            FunctionDescription desc;
+            desc.description = "Reports whether the active RFC backend supports the redacted wire-tap ring buffer, whether capture is enabled, and buffer utilization.";
+            desc.examples    = {"SELECT * FROM sap_rfc_wire_capture_status()"};
+            desc.categories  = {"sap"};
+            desc.parameter_names = {};
+            info.descriptions.push_back(std::move(desc));
+            duckdb_compat::NameFunctionsFromDescriptions(info);
+            loader.RegisterFunction(std::move(info));
+        }
+        {
+            CreateTableFunctionInfo info(CreateRfcWireTraceFunction());
+            FunctionDescription desc;
+            desc.description = "Returns decoded, redacted RFC wire-tap frames captured by erpl-proto (sensitive fields such as Password and Sso2Ticket are replaced with [REDACTED] and raw hex is omitted).";
+            desc.examples    = {"SELECT * FROM sap_rfc_wire_trace()"};
+            desc.categories  = {"sap"};
+            desc.parameter_names = {};
+            info.descriptions.push_back(std::move(desc));
+            duckdb_compat::NameFunctionsFromDescriptions(info);
+            loader.RegisterFunction(std::move(info));
+        }
     }
     
     static void LoadInternal(ExtensionLoader &loader)

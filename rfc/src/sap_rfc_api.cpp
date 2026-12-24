@@ -176,6 +176,14 @@ RfcApi ResolveApi(const LibraryHandle &library) {
 }
 
 #ifdef ERPL_RFC_PROTO_LINKED
+extern "C" {
+int erpl_proto_wire_tap_set(int enabled, unsigned int max_frames);
+int erpl_proto_wire_tap_status(unsigned int *out_count, unsigned int *out_capacity);
+void erpl_proto_wire_tap_clear();
+char *erpl_proto_wire_tap_snapshot_json();
+void erpl_proto_wire_tap_free_string(char *ptr);
+}
+
 // erpl-proto is linked into this binary (ERPL_RFC_PROTO_LINKED, used by erpl-gateway). The
 // table takes the addresses of its Rfc* functions directly: there is no library to open, no
 // symbol to look up, and the SAP SDK cannot be present in the same image -- both export the
@@ -314,6 +322,7 @@ RfcBackend ParseBackendName(const string &name) {
 
 struct ResolvedBackend {
 	RfcApi api;
+	RfcWireTapApi wire_tap;
 	RfcBackend backend;
 	string description;
 };
@@ -337,7 +346,13 @@ const ResolvedBackend &Resolve() {
 			g_backend_resolved = true;
 		}
 		ERPL_TRACE_INFO("RfcApi", StringUtil::Format("RFC backend: %s", LINKED_DESCRIPTION));
-		return ResolvedBackend {LinkedApi(), RfcBackend::PROTO, LINKED_DESCRIPTION};
+		RfcWireTapApi tap;
+		tap.set = &erpl_proto_wire_tap_set;
+		tap.status = &erpl_proto_wire_tap_status;
+		tap.clear = &erpl_proto_wire_tap_clear;
+		tap.snapshot_json = &erpl_proto_wire_tap_snapshot_json;
+		tap.free_string = &erpl_proto_wire_tap_free_string;
+		return ResolvedBackend {LinkedApi(), tap, RfcBackend::PROTO, LINKED_DESCRIPTION};
 #else
 		RfcBackend backend;
 		string library_path;
@@ -363,6 +378,16 @@ const ResolvedBackend &Resolve() {
 		auto library = backend == RfcBackend::PROTO ? OpenProtoLibrary(library_path)
 		                                            : OpenNwRfcLibrary(library_path);
 		auto api = ResolveApi(library);
+		RfcWireTapApi tap;
+		if (backend == RfcBackend::PROTO) {
+			tap.set = reinterpret_cast<decltype(tap.set)>(FindSymbol(library, "erpl_proto_wire_tap_set"));
+			tap.status = reinterpret_cast<decltype(tap.status)>(FindSymbol(library, "erpl_proto_wire_tap_status"));
+			tap.clear = reinterpret_cast<decltype(tap.clear)>(FindSymbol(library, "erpl_proto_wire_tap_clear"));
+			tap.snapshot_json =
+			    reinterpret_cast<decltype(tap.snapshot_json)>(FindSymbol(library, "erpl_proto_wire_tap_snapshot_json"));
+			tap.free_string =
+			    reinterpret_cast<decltype(tap.free_string)>(FindSymbol(library, "erpl_proto_wire_tap_free_string"));
+		}
 
 		// Marked resolved only once a backend is actually serving calls. Setting it before
 		// the load would mean a failed load still froze the selection, and the obvious
@@ -376,7 +401,7 @@ const ResolvedBackend &Resolve() {
 		}
 
 		ERPL_TRACE_INFO("RfcApi", StringUtil::Format("RFC backend: %s", library.description));
-		return ResolvedBackend {std::move(api), backend, library.description};
+		return ResolvedBackend {std::move(api), tap, backend, library.description};
 #endif
 	}();
 	return resolved;
@@ -450,6 +475,10 @@ RfcBackend GetResolvedRfcBackend() {
 
 const string &GetRfcBackendDescription() {
 	return Resolve().description;
+}
+
+const RfcWireTapApi &GetRfcWireTapApi() {
+	return Resolve().wire_tap;
 }
 
 } // namespace duckdb
