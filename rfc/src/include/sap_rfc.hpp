@@ -273,6 +273,14 @@ namespace duckdb
 		static std::string CellText(const RfcType &type, const std::string &cell);
 		// The cell as part of a row's key: numbers in numeric order.
 		static std::string KeyText(const RfcType &type, const std::string &cell);
+		// Appends the cell's part to a row's key. False for a number DATA cut: rows then
+		// keep SAP's order, so no further part may be appended.
+		static bool AppendKey(std::string &key, const RfcType &type, const std::string &cell);
+		// The same for SortText, the order of whole rows.
+		static bool AppendSortKey(std::string &key, const RfcType &type, const std::string &cell);
+		// Whether DATA cut this number ('*47483648-'), or the cell is the key part that
+		// KeyText makes of one.
+		static bool IsCutNumber(const RfcType &type, const std::string &cell);
 		// The cell so that text order is the order SAP sorts by, negative numbers included,
 		// and so that DATA's and ET_DATA's spelling of a value are the same.
 		static std::string SortText(const RfcType &type, const std::string &cell);

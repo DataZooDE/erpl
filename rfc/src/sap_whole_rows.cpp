@@ -291,8 +291,9 @@ namespace duckdb
         }
         std::string key;
         for (idx_t k = 0; k < cells.size(); k++) {
-            key += reader.extended ? RfcExtendedOutput::KeyText(types[k], cells[k]) : cells[k];
-            key += RfcExtendedOutput::SEPARATOR;
+            if (!RfcExtendedOutput::AppendKey(key, types[k], cells[k])) {
+                break;
+            }
         }
         return key;
     }
@@ -332,8 +333,9 @@ namespace duckdb
         size_t start = 0;
         for (idx_t k = 0; k < key_count; k++) {
             auto end = std::min(row.find(RfcExtendedOutput::SEPARATOR[0], start), row.size());
-            key += RfcExtendedOutput::SortText(fields[k].type, row.substr(start, end - start));
-            key += RfcExtendedOutput::SEPARATOR;
+            if (!RfcExtendedOutput::AppendSortKey(key, fields[k].type, row.substr(start, end - start))) {
+                break;
+            }
             start = std::min(end + 1, row.size());
         }
         return key;
@@ -348,6 +350,13 @@ namespace duckdb
         std::string filter;
         for (idx_t k = 0; k < key_count; k++) {
             auto literal = RfcExtendedOutput::FilterLiteral(fields[k].type, cells[k]);
+            if (RfcExtendedOutput::IsCutNumber(fields[k].type, cells[k])) {
+                throw InvalidInputException(
+                    "sap_read_table('%s'): a number in the key does not fit into RFC_READ_TABLE's fixed-width "
+                    "output, so its rows cannot be read in pages. Read the table without DECFLOAT and UTCLONG "
+                    "columns (SAP Note 2246160), or add a FILTER or MAX_ROWS that leaves fewer rows.",
+                    SanitizeForErrorMessage(bind_data.table_name));
+            }
             if (literal.empty()) {
                 throw InvalidInputException(
                     "sap_read_table('%s'): several rows have the same key, and RFC_READ_TABLE cannot filter by its "

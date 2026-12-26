@@ -45,6 +45,10 @@ tracking; for recurring incremental loads see `erpl-choose-interface`.
    `WHOLE_ROWS => true` (then `partitions` has no effect, and `ROWSKIPS` is refused). Views that SAP cannot sort
    ("SAP cannot sort this view by its key") are read in one call as well, up to 1,310,720 rows; use a `FILTER` for more.
 
+10. **"The number does not fit into RFC_READ_TABLE's fixed-width output"** is a negative integer with all its
+    digits on the old output. Leave out `DECFLOAT` / `UTCLONG` columns (the second output, SAP Note 2246160, has
+    the whole number).
+
 ## `sap_read_table(table_name [, …])`
 
 | Parameter | Meaning |

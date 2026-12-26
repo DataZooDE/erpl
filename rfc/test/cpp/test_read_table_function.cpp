@@ -824,3 +824,67 @@ TEST_CASE("the types DATA cuts make a scan take the second output", "[erpl_rfc][
 	REQUIRE_FALSE(cut("DEC", 15));
 	REQUIRE_FALSE(cut("UTCL", 27));
 }
+
+TEST_CASE("RfcExtendedOutput orders negative keys as SAP does", "[erpl_rfc][read_table_func]") {
+	auto int_type = RfcType::FromTypeName("INT4", 10, 0);
+	auto dec_type = RfcType::FromTypeName("DEC", 15, 2);
+	auto key = [&](const char *cell) { return RfcExtendedOutput::KeyText(int_type, cell); };
+	// Padded as DATA writes them, and with ET_DATA's thousands separators.
+	REQUIRE(key("      10-") < key("       1-"));
+	REQUIRE(key("1.000-") < key("999-"));
+	REQUIRE(key("       1-") < key("        0 "));
+	REQUIRE(key("        0 ") < key("        2 "));
+	REQUIRE(RfcExtendedOutput::KeyText(dec_type, "10.50-") < RfcExtendedOutput::KeyText(dec_type, "9.50-"));
+}
+
+TEST_CASE("a key number that DATA cut is not taken for a real one", "[erpl_rfc][read_table_func]") {
+	auto int_type = RfcType::FromTypeName("INT4", 10, 0);
+	auto char_type = RfcType::FromTypeName("CHAR", 4, 0);
+	// -2147483648 and -1000000000: both below every number that fits, and alike.
+	auto cut = RfcExtendedOutput::KeyText(int_type, "*47483648-");
+	REQUIRE(cut == RfcExtendedOutput::KeyText(int_type, "*00000000-"));
+	REQUIRE(cut < RfcExtendedOutput::KeyText(int_type, "999999999-"));
+	// Whole rows are ordered and filtered by the key, also by one a column read left behind.
+	auto sorted = RfcExtendedOutput::SortText(int_type, "*47483648-");
+	REQUIRE(sorted == RfcExtendedOutput::SortText(int_type, cut));
+	REQUIRE(sorted < RfcExtendedOutput::SortText(int_type, "999999999-"));
+	REQUIRE(RfcExtendedOutput::FilterLiteral(int_type, "*47483648-").empty());
+	// CHAR data can hold a '*'.
+	REQUIRE(RfcExtendedOutput::KeyText(char_type, "*A") == "*A");
+
+	// What stands behind a cut number must not reorder the rows: SAP sorted them by the
+	// number's lost digits first.
+	std::string first, second;
+	REQUIRE_FALSE(RfcExtendedOutput::AppendKey(first, int_type, "*47483648-"));
+	REQUIRE_FALSE(RfcExtendedOutput::AppendKey(second, int_type, "*00000000-"));
+	REQUIRE(first == second);
+	REQUIRE(RfcExtendedOutput::AppendKey(first, char_type, "A"));
+}
+
+TEST_CASE("the message for equal keys says when a number was only cut", "[erpl_rfc][read_table_func]") {
+	auto int_type = RfcType::FromTypeName("INT4", 10, 0);
+	std::string cut;
+	RfcExtendedOutput::AppendKey(cut, int_type, "*47483648-");
+	auto message = RfcReadRowAlignment::DuplicateKeyMessage("T", cut);
+	REQUIRE(message.find("does not fit") != std::string::npos);
+	REQUIRE(message.find("2246160") != std::string::npos);
+	REQUIRE(message.find("same key") == std::string::npos);
+
+	// The blanks that order numbers are no part of what is said.
+	std::string positive;
+	RfcExtendedOutput::AppendKey(positive, int_type, "       42");
+	REQUIRE(RfcReadRowAlignment::DuplicateKeyMessage("T", positive).find("('42')") != std::string::npos);
+
+	std::string negative;
+	RfcExtendedOutput::AppendKey(negative, int_type, "     1050-");
+	REQUIRE(RfcReadRowAlignment::DuplicateKeyMessage("T", negative).find("-1050") != std::string::npos);
+}
+
+TEST_CASE("the order of whole rows stops at a number DATA cut", "[erpl_rfc][read_table_func]") {
+	auto int_type = RfcType::FromTypeName("INT4", 10, 0);
+	std::string first, second;
+	REQUIRE_FALSE(RfcExtendedOutput::AppendSortKey(first, int_type, "*47483648-"));
+	REQUIRE_FALSE(RfcExtendedOutput::AppendSortKey(second, int_type, "*00000000-"));
+	REQUIRE(first == second);
+	REQUIRE(RfcExtendedOutput::AppendSortKey(first, int_type, "1"));
+}

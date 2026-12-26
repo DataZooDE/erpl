@@ -215,6 +215,12 @@ namespace duckdb
         }
     }
 
+    // Stand-ins in key parts for numbers that need one. Both sort before the blanks a
+    // number that is not negative is padded with.
+    static constexpr char CUT_KEY = '\x01';
+    static constexpr char NEGATIVE_KEY = '\x02';
+    static constexpr size_t NUMBER_KEY_WIDTH = 48;
+
     std::vector<unsigned int> RfcReadRowAlignment::KeyOrder(const std::vector<std::string> &keys)
     {
         std::vector<unsigned int> order(keys.size());
@@ -251,15 +257,44 @@ namespace duckdb
         return DConstants::INVALID_INDEX;
     }
 
+    // A key for people: a negative number as such, not as KeyText orders it.
+    static std::string ReadableKey(const std::string &key)
+    {
+        std::string result;
+        for (auto &part : StringUtil::Split(key, '\x1f')) {
+            std::string text = part;
+            if (!text.empty() && text[0] == NEGATIVE_KEY) {
+                std::string digits;
+                for (size_t i = 1; i < text.size(); i++) {
+                    digits += text[i] == '.' ? '.' : (char)('0' + ('9' - text[i]));
+                }
+                auto first = digits.find_first_not_of('0');
+                text = "-" + (first == std::string::npos ? std::string("0") : digits.substr(first));
+            } else if (text.size() >= NUMBER_KEY_WIDTH) {
+                auto first = text.find_first_not_of(' ');
+                text = first == std::string::npos ? text : text.substr(first);
+            }
+            result += (result.empty() ? "" : " ") + text;
+        }
+        return result;
+    }
+
     std::string RfcReadRowAlignment::DuplicateKeyMessage(const std::string &table_name, const std::string &key)
     {
+        if (key.find(CUT_KEY) != std::string::npos) {
+            return StringUtil::Format(
+                "sap_read_table('%s'): a number in the key does not fit into RFC_READ_TABLE's fixed-width "
+                "output, so its rows cannot be told apart. Read the table without DECFLOAT and UTCLONG columns "
+                "(SAP Note 2246160), or with WHOLE_ROWS = true and without ROWSKIPS.",
+                SanitizeForErrorMessage(table_name));
+        }
         return StringUtil::Format(
             "sap_read_table('%s'): several rows have the same key ('%s'), so the key of this table does not "
             "identify a row. sap_read_table reads each column in its own RFC call and puts the rows together "
             "by key; here it would mix values of different rows. Read the table with WHOLE_ROWS = true, which "
             "gets all columns of a row in one call, and without ROWSKIPS.",
             SanitizeForErrorMessage(table_name),
-            SanitizeForErrorMessage(StringUtil::Replace(key, "\x1f", " "), 64));
+            SanitizeForErrorMessage(ReadableKey(key), 64));
     }
 
     std::string RfcReadRowAlignment::MismatchMessage(const std::string &table_name, idx_t row,
@@ -779,6 +814,16 @@ namespace duckdb
         }
     }
 
+    static bool IsExactNumber(const RfcType &type);
+    static std::string NumberDigits(const RfcType &type, const std::string &cell, bool &negative);
+
+    bool RfcExtendedOutput::IsCutNumber(const RfcType &type, const std::string &cell)
+    {
+        // Only the sign goes behind a number, so only negative ones are cut.
+        return IsExactNumber(type) &&
+               (cell.find('*') != std::string::npos || (!cell.empty() && cell[0] == CUT_KEY));
+    }
+
     std::string RfcExtendedOutput::KeyText(const RfcType &type, const std::string &cell)
     {
         switch (type.GetTypeId()) {
@@ -787,15 +832,38 @@ namespace duckdb
             case RFCTYPE_INT2:
             case RFCTYPE_INT8:
             case RFCTYPE_BCD: {
-                // Right-justified, as in DATA: '999' sorts before '1000'. The rows a
-                // MAX_ROWS or ROWSKIPS cuts off are cut in key order.
+                // In numeric order: the rows a MAX_ROWS or ROWSKIPS cuts off are cut in
+                // key order, so it has to be the order SAP sends them in.
+                if (IsCutNumber(type, cell)) {
+                    // All below the numbers that fit, and alike: the digit that would tell
+                    // them apart is gone.
+                    return std::string(1, CUT_KEY);
+                }
                 auto text = CellText(type, cell);
-                constexpr size_t width = 48;
-                return text.size() < width ? std::string(width - text.size(), ' ') + text : text;
+                if (text.find('-') != std::string::npos) {
+                    return NEGATIVE_KEY + SortText(type, text).substr(1);
+                }
+                // Right-justified, as in DATA: '999' sorts before '1000'.
+                return text.size() < NUMBER_KEY_WIDTH ? std::string(NUMBER_KEY_WIDTH - text.size(), ' ') + text
+                                                      : text;
             }
             default:
                 return cell;
         }
+    }
+
+    bool RfcExtendedOutput::AppendKey(std::string &key, const RfcType &type, const std::string &cell)
+    {
+        key += KeyText(type, cell);
+        key += '\x1f';
+        return !IsCutNumber(type, cell);
+    }
+
+    bool RfcExtendedOutput::AppendSortKey(std::string &key, const RfcType &type, const std::string &cell)
+    {
+        key += SortText(type, cell);
+        key += SEPARATOR;
+        return !IsCutNumber(type, cell);
     }
 
     static bool IsExactNumber(const RfcType &type)
@@ -833,11 +901,17 @@ namespace duckdb
             erpl_text::RTrim(text);
             return text;
         }
+        if (IsCutNumber(type, cell)) {
+            return std::string();
+        }
+        // Also reads what KeyText made of a negative number.
+        if (!cell.empty() && cell[0] == NEGATIVE_KEY) {
+            return "0" + cell.substr(1);
+        }
         bool negative = false;
         auto digits = NumberDigits(type, cell, negative);
-        constexpr size_t width = 48;
-        if (digits.size() < width) {
-            digits.insert(0, width - digits.size(), '0');
+        if (digits.size() < NUMBER_KEY_WIDTH) {
+            digits.insert(0, NUMBER_KEY_WIDTH - digits.size(), '0');
         }
         if (negative) {
             // The larger the digits, the smaller the number.
@@ -861,7 +935,7 @@ namespace duckdb
                 erpl_text::RTrim(text);
                 break;
             default: {
-                if (!IsExactNumber(type)) {
+                if (!IsExactNumber(type) || IsCutNumber(type, cell)) {
                     return std::string();
                 }
                 bool negative = false;
@@ -1258,8 +1332,10 @@ namespace duckdb
         // What DATA cannot carry -- RAW and STRING, a signed integer's extreme values, or a
         // column that with the key has more than 512 characters -- needs RfcExtendedOutput. It spells keys differently from
         // DATA, so every column of the scan goes through it. If a column's type cannot, the
-        // scan is not aligned; with only the key RAW or an integer, DATA and the cut key it is
-        // (a cut integer then fails loudly when it is converted). A STRING
+        // scan is not aligned; with only the key RAW or an integer, DATA and the cut key it is.
+        // A cut integer then fails loudly when it is converted; in the key it makes rows look
+        // alike, which DuplicateKeyMessage says, and whole rows do without telling them apart.
+        // A view without a key is not aligned at all. A STRING
         // in the key is not in DATA at all: SAP leaves it out without a message.
         align_rows = false;
         extended_rows = false;
@@ -3208,8 +3284,9 @@ namespace duckdb
             idx_t next = 1;
             for (idx_t k = 0; k < key_fields.size(); k++) {
                 auto &cell = key_fields[k] == column_name ? cells[0] : cells[next++];
-                key += RfcExtendedOutput::KeyText(key_types[k], cell);
-                key += '\x1f';
+                if (!RfcExtendedOutput::AppendKey(key, key_types[k], cell)) {
+                    break;
+                }
             }
             sm->batch_keys.push_back(std::move(key));
         }
@@ -3366,12 +3443,16 @@ namespace duckdb
                                                             rfcrc2std(error_info.code), uc2std(error_info.message)));
             }
             std::string key;
-            for (auto &slice : sm->key_slices) {
+            for (idx_t k = 0; k < sm->key_slices.size(); k++) {
+                auto &slice = sm->key_slices[k];
+                std::string cell;
                 if (slice.first < wa_len) {
                     auto len = std::min(slice.second, wa_len - slice.first);
-                    key += uc2std(buf.data() + slice.first, len, true);
+                    cell = uc2std(buf.data() + slice.first, len, true);
                 }
-                key += '\x1f';
+                if (!RfcExtendedOutput::AppendKey(key, key_types[k], cell)) {
+                    break;
+                }
             }
             sm->batch_keys.push_back(std::move(key));
         }

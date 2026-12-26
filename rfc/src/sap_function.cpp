@@ -1148,8 +1148,9 @@ RfcFieldDesc::RfcFieldDesc(const RFC_FIELD_DESC& sap_desc) : _desc_handle(sap_de
                 if (normalized[0] == '*') {
                     // SAP replaces the front of a number that does not fit its field.
                     throw InvalidInputException(
-                        "SAP wrote '%s', the number does not fit into RFC_READ_TABLE's fixed-width output. Read "
-                        "the column without a DECFLOAT or UTCLONG column next to it, and see SAP Note 2246160.",
+                        "SAP wrote '%s', the number does not fit into RFC_READ_TABLE's fixed-width output. erpl "
+                        "reads it whole where it can use the second output (SAP Note 2246160): not next to a "
+                        "DECFLOAT or UTCLONG column, and for a view without a key only in whole rows.",
                         normalized);
                 }
                 return Value(normalized).DefaultCastAs(target);

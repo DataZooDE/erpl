@@ -142,6 +142,14 @@ equal half keys together, and a key that really repeats is not noticed.
 `USE_ET_DATA_4_RETURN` as well, which has the whole number. That output cannot carry `DECFLOAT` or
 `UTCLONG`: next to such a column, or on a system without the note, these numbers fail with "the
 number does not fit into RFC_READ_TABLE's fixed-width output". Read the integer without that column.
+The same holds for a view without a key that is read column by column (`ROWSKIPS`, or
+`WHOLE_ROWS = false`), which always uses the fixed-width output. Where such a number is in the key
+but not selected, the read goes on with whole rows; with `PARTITIONS`, `ROWSKIPS` or
+`WHOLE_ROWS = false` it fails and says that the key holds a number that does not fit.
+
+A scan that takes the second output because of an integer reads its other columns there too: `FLTP`
+values then have all their digits, and a text value that holds the control character U+001F cannot
+be read next to other columns of a row.
 
 This applies to readers with `RFC_READ_TABLE`'s fixed-width `DATA` layout: `RFC_READ_TABLE`
 itself and Z wrappers around it. Some reads are not covered and are still put side by side by

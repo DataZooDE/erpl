@@ -162,3 +162,47 @@ M1E9	2000-01-01 12:00:00
 MAX	9999-12-31 23:59:59.999999
 MIN	2024-01-31 23:59:59.123456
 TWIN	2024-02-01 00:00:01
+
+# DATN and TIMN from the fixed-width output: UTCLONG keeps the scan off the second one. The key
+# then holds cut numbers, so the column reads give way to whole rows.
+query TTTT
+SELECT trim(R), DN, TN, UT FROM sap_read_table('ZERPL_TYPES_DN', COLUMNS = ['R','DN','TN','UT']) ORDER BY 1;
+----
+DBNULL	NULL	00:00:00	NULL
+FITS	1999-12-31	01:00:00	1999-12-31 01:00:00
+INIT	NULL	00:00:00	NULL
+M1E9	2000-01-01	12:00:00	2000-01-01 12:00:00
+MAX	9999-12-31	23:59:59	9999-12-31 23:59:59.999999
+MIN	2024-01-31	23:59:59	2024-01-31 23:59:59.123456
+TWIN	2024-02-01	00:00:01	2024-02-01 00:00:01
+
+query T
+SELECT trim(R) FROM sap_read_table('ZERPL_TYPES_DN', COLUMNS = ['R','UT'], WHOLE_ROWS = true) ORDER BY 1;
+----
+DBNULL
+FITS
+INIT
+M1E9
+MAX
+MIN
+TWIN
+
+statement error
+SELECT R, UT FROM sap_read_table('ZERPL_TYPES_DN', COLUMNS = ['R','UT'], WHOLE_ROWS = false);
+----
+does not fit
+
+# --- MAX_ROWS and ROWSKIPS count in the order of the negative keys ---
+
+query I
+SELECT N FROM sap_read_table('ZERPL_TYPES_DN', COLUMNS = ['N'], MAX_ROWS = 2) ORDER BY N;
+----
+-2147483648
+-1147483648
+
+query I
+SELECT N FROM sap_read_table('ZERPL_TYPES_DN', COLUMNS = ['N'], ROWSKIPS = 1, MAX_ROWS = 3) ORDER BY N;
+----
+-1147483648
+-1000000000
+-999999999
