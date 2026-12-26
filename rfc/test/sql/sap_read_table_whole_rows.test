@@ -1,0 +1,351 @@
+# name: test/sql/sap_read_table_whole_rows.test
+# description: a table whose key repeats is read in whole rows: none mixed, lost or read twice
+# group: [rfc]
+
+# sap_read_table reads each column in its own RFC call and matches the rows by key. BW
+# declares a key that repeats for its generated views and some DataStore object tables. SAP
+# returns rows with the same key in another order in every call, so the column reads mixed
+# values of different rows, and even a single column, read in pages, lost rows and repeated
+# others. No error showed it.
+#
+# Fixture (scripts/sap/provision.d/52-read-table-align.sh): the view ZERPL_DUPKEYV has 5000
+# rows but only 51 values of its key GRP: A0000 has 99 rows, A0001 to A0049 100 each, A0050
+# one. K is unique, but no key field, and the other values spell it: VAL_A = 'A' || K,
+# VAL_B = 'B' || K, and GRP = 'A' || the first four digits of K.
+# ZERPL_NOKEYV has the same rows without GRP and without a key.
+# Z_ERPL_READ_TABLE_SHUFFLED is RFC_READ_TABLE, except that a read asking for VAL_B gets
+# each page in reverse order.
+
+require erpl_rfc
+
+require-env ERPL_SAP_ASHOST
+
+require-env ERPL_SAP_SYSNR
+
+require-env ERPL_SAP_USER
+
+require-env ERPL_SAP_PASSWORD
+
+require-env ERPL_SAP_CLIENT
+
+require-env ERPL_SAP_LANG
+
+statement ok
+CREATE SECRET abap_trial (TYPE sap_rfc, ASHOST '${ERPL_SAP_ASHOST}', SYSNR '${ERPL_SAP_SYSNR}',
+                          CLIENT '${ERPL_SAP_CLIENT}', USER '${ERPL_SAP_USER}',
+                          PASSWD '${ERPL_SAP_PASSWORD}', LANG '${ERPL_SAP_LANG}');
+
+statement ok
+CREATE MACRO mixed(grp, k, a, b) AS a <> 'A' || k OR b <> 'B' || k OR grp <> 'A' || k[1:4];
+
+# --- every row once, every row one SAP row -------------------------------------------
+
+query III
+SELECT count(*), count(DISTINCT K), count(*) FILTER (WHERE mixed(GRP, K, VAL_A, VAL_B))
+FROM sap_read_table('ZERPL_DUPKEYV');
+----
+5000	5000	0
+
+query III
+SELECT count(*), count(DISTINCT K), count(*) FILTER (WHERE mixed(GRP, K, VAL_A, VAL_B))
+FROM sap_read_table('ZERPL_DUPKEYV', WHOLE_ROWS = true);
+----
+5000	5000	0
+
+# the key need not be projected
+query III
+SELECT count(*), count(DISTINCT VAL_A), count(*) FILTER (WHERE VAL_A[2:] <> VAL_B[2:])
+FROM sap_read_table('ZERPL_DUPKEYV', COLUMNS = ['VAL_B', 'VAL_A']);
+----
+5000	5000	0
+
+# a single column was read without the key, and lost rows between two pages
+query II
+SELECT count(*), count(DISTINCT VAL_B) FROM sap_read_table('ZERPL_DUPKEYV', COLUMNS = ['VAL_B']);
+----
+5000	5000
+
+# in key order, like every other read
+query I
+SELECT count(*) FROM (SELECT GRP, lag(GRP) OVER () AS before FROM sap_read_table('ZERPL_DUPKEYV')) WHERE GRP < before;
+----
+0
+
+# a reader that returns a page in another order for some columns
+query III
+SELECT count(*), count(DISTINCT K), count(*) FILTER (WHERE mixed(GRP, K, VAL_A, VAL_B))
+FROM sap_read_table('ZERPL_DUPKEYV', read_table_function = 'Z_ERPL_READ_TABLE_SHUFFLED');
+----
+5000	5000	0
+
+# the same plan twice
+statement ok
+PREPARE twice AS SELECT count(DISTINCT K) FROM sap_read_table('ZERPL_DUPKEYV') WHERE GRP >= ?;
+
+query I
+EXECUTE twice('A0000');
+----
+5000
+
+query I
+EXECUTE twice('A0049');
+----
+101
+
+query I
+SELECT count(*) FROM sap_read_table('ZERPL_DUPKEYV', WHOLE_ROWS = true);
+----
+5000
+
+# --- MAX_ROWS and LIMIT --------------------------------------------------------------
+
+# One row per column read shows no repeated key, but may come from different rows.
+query II
+SELECT count(*), count(*) FILTER (WHERE mixed(GRP, K, VAL_A, VAL_B)) FROM sap_read_table('ZERPL_DUPKEYV', MAX_ROWS = 1);
+----
+1	0
+
+query II
+SELECT count(*), count(*) FILTER (WHERE mixed(GRP, K, VAL_A, VAL_B))
+FROM sap_read_table('ZERPL_DUPKEYV', MAX_ROWS = 1, read_table_function = 'Z_ERPL_READ_TABLE_SHUFFLED');
+----
+1	0
+
+query III
+SELECT count(*), count(DISTINCT K), count(*) FILTER (WHERE mixed(GRP, K, VAL_A, VAL_B))
+FROM sap_read_table('ZERPL_DUPKEYV', MAX_ROWS = 2048);
+----
+2048	2048	0
+
+query III
+SELECT count(*), count(DISTINCT K), count(*) FILTER (WHERE mixed(GRP, K, VAL_A, VAL_B))
+FROM sap_read_table('ZERPL_DUPKEYV', MAX_ROWS = 4096, FETCH_SIZE = 1);
+----
+4096	4096	0
+
+query II
+SELECT count(*), count(DISTINCT K) FROM sap_read_table('ZERPL_DUPKEYV', MAX_ROWS = 6000);
+----
+5000	5000
+
+query II
+SELECT count(*), count(*) FILTER (WHERE mixed(GRP, K, VAL_A, VAL_B))
+FROM (SELECT * FROM sap_read_table('ZERPL_DUPKEYV') LIMIT 2500);
+----
+2500	0
+
+# the smallest pages, 2048 rows: they end inside a key
+query III
+SELECT count(*), count(DISTINCT K), count(*) FILTER (WHERE mixed(GRP, K, VAL_A, VAL_B))
+FROM sap_read_table('ZERPL_DUPKEYV', FETCH_SIZE = 1);
+----
+5000	5000	0
+
+# --- filters: SAP's, with an OR, pushed down, and applied by erpl ----------------------
+
+query III
+SELECT count(*), count(DISTINCT K), count(*) FILTER (WHERE mixed(GRP, K, VAL_A, VAL_B))
+FROM sap_read_table('ZERPL_DUPKEYV', FETCH_SIZE = 1, FILTER = 'K <= ''002500'' OR K > ''004000''');
+----
+3500	3500	0
+
+query III
+SELECT count(*), count(DISTINCT K), min(K)
+FROM sap_read_table('ZERPL_DUPKEYV', FETCH_SIZE = 1, FILTER = '( K <= ''002500'' OR K > ''004000'' )')
+WHERE VAL_A > 'A000100';
+----
+3400	3400	000101
+
+query II
+SELECT count(*), count(DISTINCT K) FROM sap_read_table('ZERPL_DUPKEYV') WHERE K LIKE '%7' AND VAL_B <> 'B000007';
+----
+499	499
+
+# a filter that leaves one row per key: the column reads do
+query TTTT
+SELECT GRP, K, VAL_A, VAL_B FROM sap_read_table('ZERPL_DUPKEYV', FILTER = 'K = ''000042''', WHOLE_ROWS = false);
+----
+A0000	000042	A000042	B000042
+
+query I
+SELECT count(VAL_A) FROM sap_read_table('ZERPL_DUPKEYV', FILTER = 'K = ''999999''', WHOLE_ROWS = true);
+----
+0
+
+# --- where whole rows are not possible, or not wanted: an error, never a mixed row -----
+
+statement error
+SELECT GRP, K, VAL_A, VAL_B FROM sap_read_table('ZERPL_DUPKEYV', WHOLE_ROWS = false);
+----
+several rows have the same key
+
+statement error
+SELECT K, VAL_A FROM sap_read_table('ZERPL_DUPKEYV', PARTITIONS = 3);
+----
+WHOLE_ROWS = true
+
+query II
+SELECT count(*), count(DISTINCT K) FROM sap_read_table('ZERPL_DUPKEYV', PARTITIONS = 3, WHOLE_ROWS = true);
+----
+5000	5000
+
+statement error
+SELECT K, VAL_A FROM sap_read_table('ZERPL_DUPKEYV', ROWSKIPS = 10, MAX_ROWS = 10);
+----
+several rows have the same key
+
+statement error
+SELECT K, VAL_A FROM sap_read_table('ZERPL_DUPKEYV', ROWSKIPS = 10, WHOLE_ROWS = true);
+----
+ROWSKIPS cannot be combined with WHOLE_ROWS = true
+
+# Row 98 is the last one of A0000. It is the only row read, and its neighbour is not.
+statement error
+SELECT K, VAL_A FROM sap_read_table('ZERPL_DUPKEYV', ROWSKIPS = 98, MAX_ROWS = 1);
+----
+several rows have the same key
+
+# Row 99 is the first one of A0001.
+statement error
+SELECT K, VAL_A FROM sap_read_table('ZERPL_DUPKEYV', ROWSKIPS = 99, MAX_ROWS = 1);
+----
+several rows have the same key
+
+# The last row is the only one with its key.
+query TT
+SELECT K, VAL_A FROM sap_read_table('ZERPL_DUPKEYV', ROWSKIPS = 4999, MAX_ROWS = 1);
+----
+005000	A005000
+
+# --- a view without a key ------------------------------------------------------------
+# ZERPL_NOKEYV is ZERPL_ALIGN without a key but the client. SAP refuses to sort such a view
+# ("ORDER BY PRIMARY KEY ..."), and to skip rows without sorting: it could not be read at
+# all, although every SAP system has hundreds of them. One unsorted call reads it.
+
+query III
+SELECT count(*), count(DISTINCT K), count(*) FILTER (WHERE VAL_A <> 'A' || K OR VAL_B <> 'B' || K)
+FROM sap_read_table('ZERPL_NOKEYV');
+----
+5000	5000	0
+
+query II
+SELECT count(*), count(DISTINCT VAL_B) FROM sap_read_table('ZERPL_NOKEYV', COLUMNS = ['VAL_B'], FETCH_SIZE = 1);
+----
+5000	5000
+
+query I
+SELECT count(*) FROM sap_read_table('ZERPL_NOKEYV');
+----
+5000
+
+query I
+SELECT count(*) FROM sap_read_table('ZERPL_NOKEYV') WHERE K > '004000';
+----
+1000
+
+query II
+SELECT count(*), count(DISTINCT K) FROM sap_read_table('ZERPL_NOKEYV', PARTITIONS = 3) WHERE K LIKE '%7';
+----
+500	500
+
+query II
+SELECT count(*), count(DISTINCT K) FROM sap_read_table('ZERPL_NOKEYV', WHOLE_ROWS = true, MAX_ROWS = 3000);
+----
+3000	3000
+
+query II
+SELECT count(*), count(*) FILTER (WHERE VAL_A <> 'A' || K) FROM sap_read_table('ZERPL_NOKEYV', MAX_ROWS = 1);
+----
+1	0
+
+statement error
+SELECT K, VAL_A FROM sap_read_table('ZERPL_NOKEYV', ROWSKIPS = 10, MAX_ROWS = 10);
+----
+no key besides the client
+
+statement error
+SELECT K, VAL_A FROM sap_read_table('ZERPL_NOKEYV', WHOLE_ROWS = false);
+----
+no key besides the client
+
+# one of SAP's own, without even the client
+query I
+SELECT count(*) FROM (SELECT * FROM sap_read_table('ACMRTGENDTTABSV', MAX_ROWS = 20));
+----
+20
+
+# a table whose key is the client: SAP does sort it
+query T
+SELECT MANDT FROM sap_read_table('T000') WHERE MANDT = '001';
+----
+001
+
+query I
+SELECT count(*) FROM sap_read_table('T000', ROWSKIPS = 1, MAX_ROWS = 1);
+----
+1
+
+# --- the same result as the column reads, where these are right ------------------------
+
+statement ok
+CREATE MACRO differing(a, b) AS TABLE
+    SELECT count(*) AS rows_differing FROM ((FROM query_table(a) EXCEPT ALL FROM query_table(b))
+                                            UNION ALL (FROM query_table(b) EXCEPT ALL FROM query_table(a)));
+
+# every column type but DECFLOAT and UTCLONG, with a RAW: SAP's second output
+statement ok
+CREATE TABLE types_columns AS
+SELECT * EXCLUDE (DF16, DF34, UT) FROM sap_read_table('ZERPL_TYPES_BV', WHOLE_ROWS = false);
+
+statement ok
+CREATE TABLE types_rows AS
+SELECT * EXCLUDE (DF16, DF34, UT) FROM sap_read_table('ZERPL_TYPES_BV', WHOLE_ROWS = true);
+
+query I
+FROM differing('types_columns', 'types_rows');
+----
+0
+
+# every type but RAW: its fixed-width output
+statement ok
+CREATE TABLE types_columns2 AS SELECT * EXCLUDE (RW) FROM sap_read_table('ZERPL_TYPES_BV', WHOLE_ROWS = false);
+
+statement ok
+CREATE TABLE types_rows2 AS SELECT * EXCLUDE (RW) FROM sap_read_table('ZERPL_TYPES_BV', WHOLE_ROWS = true);
+
+query I
+FROM differing('types_columns2', 'types_rows2');
+----
+0
+
+# neither output has them all
+statement error
+SELECT ROW_ID, RW, DF34 FROM sap_read_table('ZERPL_TYPES_BV', WHOLE_ROWS = true);
+----
+WHOLE_ROWS = true is not possible here: a DECFLOAT or UTCLONG column
+
+# many pages of a table with a key of five fields
+statement ok
+CREATE TABLE fields_columns AS
+SELECT * FROM sap_read_table('DD03L', FILTER = 'TABNAME LIKE ''BS%''', WHOLE_ROWS = false);
+
+statement ok
+CREATE TABLE fields_rows AS
+SELECT * FROM sap_read_table('DD03L', FILTER = 'TABNAME LIKE ''BS%''', WHOLE_ROWS = true, FETCH_SIZE = 1);
+
+query II
+SELECT (SELECT count(*) > 5000 FROM fields_rows)::VARCHAR, rows_differing FROM differing('fields_columns', 'fields_rows');
+----
+true	0
+
+# texts of any length
+statement ok
+CREATE TABLE texts_columns AS SELECT * FROM sap_read_table('DDDRTY_SOURCE', WHOLE_ROWS = false);
+
+statement ok
+CREATE TABLE texts_rows AS SELECT * FROM sap_read_table('DDDRTY_SOURCE', WHOLE_ROWS = true);
+
+query II
+SELECT (SELECT max(length(SOURCE)) > 512 FROM texts_rows)::VARCHAR, rows_differing FROM differing('texts_columns', 'texts_rows');
+----
+true	0

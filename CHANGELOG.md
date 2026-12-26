@@ -33,6 +33,8 @@ LOAD erpl;
   per characteristic and property.
 - **[bics]** **`units => 'SHOW'` on `sap_bics_result` and `sap_bics_begin`** adds a column `<name>__UNIT` with the currency
   or unit of each value, and `*` where BW added up different ones. Before, such a sum looked like any other.
+- **[rfc]** **`WHOLE_ROWS` on `sap_read_table`.** `true` reads all columns of a row in one RFC call instead of each
+  column in its own, `false` never does. Unset, erpl does it where the key repeats or there is none.
 
 ### Changed
 
@@ -47,11 +49,15 @@ LOAD erpl;
 - **[trampoline]** **A second process that loads ERPL no longer crashes the first.** Every load wrote the
   bundled SAP libraries over the files on disk, which other processes had mapped; they died with SIGSEGV or
   SIGBUS, often only at exit. A file that is already right is now left alone, any other is replaced atomically.
-- **[rfc]** **`sap_read_table` refuses a table whose key repeats instead of mixing its rows.** The columns are
-  read in separate RFC calls and put together by key. Where the declared key does not identify a row (the active
-  table of a BW DataStore object with non-cumulative key figures, some views), values of different rows ended up
-  in one row, without an error. Such a read of two or more columns now fails and names the ways out: a filter
-  that leaves one row per key, a single column, or ODP.
+- **[rfc]** **`sap_read_table` no longer mixes the rows of a table whose key repeats.** The columns are read in
+  separate RFC calls and put together by key. Where the declared key does not identify a row (the active table of
+  a BW DataStore object with non-cumulative key figures, some views), values of different rows ended up in one
+  row, and a single column lost some rows and repeated others, all without an error. Such a read now goes on with
+  whole rows. With `ROWSKIPS` or `PARTITIONS` it is an error.
+- **[rfc]** **`sap_read_table` reads views that have no key.** SAP refuses to sort them, so every read failed with
+  `ORDER BY PRIMARY KEY`, even of one column. They are now read in a single call.
+- **[rfc]** **Reads with a `STRING` column, or one of more than 512 characters with the key, are matched by key** like
+  all others, where SAP Note 2246160 is applied. They were put together by position.
 - **[rfc]** **`sap_read_table` returns whole GUIDs.** `RFC_READ_TABLE`'s fixed-width output holds only half of a `RAW`
   value, so a `RAW(16)` column came back with 8 of its 16 bytes, and joins on it could match the wrong rows. Reads that
   involve a `RAW` column or key now use the function's second output (SAP Note 2246160), where rows are matched by the

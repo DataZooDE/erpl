@@ -10,6 +10,8 @@
 #include "scanner_read_table.hpp"
 #include "duckdb_argument_helper.hpp"
 #include "sap_rfc.hpp"
+#include "sap_whole_rows.hpp"
+#include "erpl_tracing.hpp"
 #include "sap_storage.hpp"
 #include "telemetry.hpp"
 #include "erpl_telemetry.hpp"
@@ -17,6 +19,26 @@
 
 namespace duckdb
 {
+    // One execution of sap_read_table.
+    struct RfcReadTableScanState : public RfcReadTableGlobalState {
+        using RfcReadTableGlobalState::RfcReadTableGlobalState;
+
+        vector<column_t> column_ids;
+        // Set: the rows are read whole, no longer column by column.
+        duckdb::unique_ptr<RfcWholeRowReader> whole_rows;
+        // What the column reads returned: how many rows, and the last one's key.
+        idx_t rows_returned = 0;
+        std::string last_key;
+        // The key does not identify a row, found where only one of the rows was read.
+        bool repeated_key = false;
+
+        // Partitioned: the keys at the edges of the windows read so far, by the number of
+        // the row the window starts with, or the next one would.
+        std::mutex edges_lock;
+        std::unordered_map<idx_t, std::string> first_keys;
+        std::unordered_map<idx_t, std::string> last_keys;
+    };
+
     static unique_ptr<FunctionData> RfcReadTableBind(ClientContext &context,
                                                      TableFunctionBindInput &input,
                                                      vector<LogicalType> &return_types,
@@ -80,6 +102,16 @@ namespace duckdb
         }
         bind_data->SetFetchSize(fetch_size);
         bind_data->SetRowSkips(rowskips);
+        auto whole_rows_it = named_params.find("WHOLE_ROWS");
+        if (whole_rows_it != named_params.end() && !whole_rows_it->second.IsNull()) {
+            auto whole_rows = whole_rows_it->second.GetValue<bool>();
+            if (whole_rows && rowskips > 0) {
+                throw InvalidInputException(
+                    "sap_read_table: ROWSKIPS cannot be combined with WHOLE_ROWS = true. Rows with the same key come "
+                    "back in a different order in every call, so skipping the first ones loses or repeats rows.");
+            }
+            bind_data->SetWholeRows(whole_rows);
+        }
         if (named_params.find("PARTITIONS") != named_params.end()) {
             bind_data->SetPartitionCount((idx_t)named_params["PARTITIONS"].GetValue<unsigned int>());
         }
@@ -116,12 +148,36 @@ namespace duckdb
         // is 1 and whose scheduler is null, so DuckDB creates one worker and the scan
         // runs the column-parallel path exactly as it always has.
         auto partitions = bind_data.GetPartitionCount();
+
+        // Whole rows instead of columns: on request, and for a view without a key (the client
+        // is none). SAP can neither sort it nor skip rows of it, so it takes a single call,
+        // even for one column, for count(*), and with PARTITIONS.
+        auto data_columns = std::count_if(column_ids.begin(), column_ids.end(),
+                                          [](const column_t &id) { return !IsRowIdColumnId(id); });
+        auto whole_rows = bind_data.GetWholeRows();
+        bool requested = whole_rows && *whole_rows && data_columns > 0;
+        bool no_key = bind_data.GetAlignKeyFields().empty() && (!whole_rows || *whole_rows) &&
+                      bind_data.GetRowSkips() == 0;
+        if (requested || no_key) {
+            std::string why_not;
+            auto state = make_uniq<RfcReadTableScanState>(1, nullptr);
+            state->whole_rows = RfcWholeRowReader::Create(bind_data, column_ids, why_not);
+            if (state->whole_rows) {
+                return std::move(state);
+            }
+            if (requested) {
+                throw InvalidInputException("sap_read_table('%s'): WHOLE_ROWS = true is not possible here: %s.",
+                                            SanitizeForErrorMessage(bind_data.table_name), why_not);
+            }
+        }
+
         if (partitions <= 1) {
             // Build this execution's OWN machines. Global state is created per
             // execution; bind data is not. Reusing the bind-owned set made the second
             // EXECUTE of a prepared statement resume from an exhausted cursor and
             // return zero rows with no error.
-            auto gstate = make_uniq<RfcReadTableGlobalState>(1, nullptr);
+            auto gstate = make_uniq<RfcReadTableScanState>(1, nullptr);
+            gstate->column_ids = column_ids;
             gstate->serial_machines = bind_data.CreateWindowStateMachines();
             if (bind_data.GetRowSkips() > 0) {
                 auto max_batch = bind_data.GetEffectiveMaxBatchSize();
@@ -161,14 +217,14 @@ namespace duckdb
             window = batch_size;
         }
         auto scheduler = make_uniq<RfcRowWindowScheduler>(window, batch_size, limit, rowskips);
-        return make_uniq<RfcReadTableGlobalState>(partitions, std::move(scheduler));
+        return make_uniq<RfcReadTableScanState>(partitions, std::move(scheduler));
     }
 
     static unique_ptr<LocalTableFunctionState> RfcReadTableInitLocalState(ExecutionContext &context,
                                                                           TableFunctionInitInput &input,
                                                                           GlobalTableFunctionState *global_state)
     {
-        auto &gstate = global_state->Cast<RfcReadTableGlobalState>();
+        auto &gstate = global_state->Cast<RfcReadTableScanState>();
         if (! gstate.IsPartitioned()) {
             return nullptr;
         }
@@ -179,10 +235,119 @@ namespace duckdb
         return std::move(local);
     }
 
+    // The machine whose keys stand for all of them; nullptr when the keys are not known.
+    static RfcReadColumnStateMachine *KeyedMachine(std::vector<RfcReadColumnStateMachine> &machines)
+    {
+        for (auto &sm : machines) {
+            if (sm.Active() && !sm.IsRowIdColumnId() && sm.IsRowAligned() && !sm.LastKey().empty()) {
+                return &sm;
+            }
+        }
+        return nullptr;
+    }
+
+    // Column reads notice a repeated key only when they read two of its rows. If the scan
+    // starts or ends between them, each column can still have taken another one's value for
+    // the one row it did read. So look at the row next to the edge.
+    static void CheckScanEdges(RfcReadTableBindData &bind_data, RfcReadTableScanState &state)
+    {
+        auto sm = KeyedMachine(state.serial_machines);
+        if (!sm) {
+            return;
+        }
+        auto check = [&](idx_t neighbour, const std::string &key) {
+            if (RfcWholeRowReader::KeyAt(bind_data, neighbour) == key) {
+                state.repeated_key = true;
+                throw InvalidInputException(RfcReadRowAlignment::DuplicateKeyMessage(bind_data.table_name, key));
+            }
+        };
+        auto skips = (idx_t)bind_data.GetRowSkips();
+        auto limit = (idx_t)bind_data.GetLimit();
+        if (skips > 0 && state.rows_returned == 0 && sm->FirstRow() == skips) {
+            check(skips - 1, sm->FirstKey());
+        }
+        if (limit > 0 && sm->EndRow() == skips + limit && !bind_data.HasMoreResults(state.serial_machines) &&
+            sm->EndRow() <= (idx_t)std::numeric_limits<int32_t>::max()) {
+            check(sm->EndRow(), sm->LastKey());
+        }
+    }
+
+    // The same between two windows of a partitioned scan, once both are read.
+    static void CheckWindowEdges(RfcReadTableBindData &bind_data, RfcReadTableScanState &state,
+                                 std::vector<RfcReadColumnStateMachine> &machines)
+    {
+        auto sm = KeyedMachine(machines);
+        if (!sm) {
+            return;
+        }
+        std::lock_guard<std::mutex> guard(state.edges_lock);
+        state.first_keys[sm->FirstRow()] = sm->FirstKey();
+        state.last_keys[sm->EndRow()] = sm->LastKey();
+        for (auto row : {sm->FirstRow(), sm->EndRow()}) {
+            auto before = state.last_keys.find(row);
+            auto behind = state.first_keys.find(row);
+            if (before != state.last_keys.end() && behind != state.first_keys.end() &&
+                before->second == behind->second) {
+                throw InvalidInputException(
+                    RfcReadRowAlignment::DuplicateKeyMessage(bind_data.table_name, before->second));
+            }
+        }
+    }
+
+    // Goes on with whole rows after the column reads found that the key repeats. The rows
+    // returned so far had a key each of their own, so they are the first ones in key order.
+    static bool SwitchToWholeRows(RfcReadTableBindData &bind_data, RfcReadTableScanState &state)
+    {
+        auto whole_rows = bind_data.GetWholeRows();
+        if ((whole_rows && !*whole_rows) || bind_data.GetRowSkips() > 0) {
+            return false;
+        }
+        std::string why_not;
+        auto reader = RfcWholeRowReader::Create(bind_data, state.column_ids, why_not);
+        if (!reader || !reader->ResumeAfter(state.rows_returned, state.last_key)) {
+            return false;
+        }
+        ERPL_TRACE_INFO("sap_rfc", StringUtil::Format("sap_read_table('%s'): the key repeats, reading whole rows",
+                                                      bind_data.table_name));
+        state.whole_rows = std::move(reader);
+        state.serial_machines.clear();
+        return true;
+    }
+
+    // The next chunk of a serial scan; empty at the end.
+    static void NextSerialChunk(ClientContext &context, RfcReadTableBindData &bind_data, RfcReadTableScanState &state,
+                                DataChunk &output)
+    {
+        if (!state.whole_rows) {
+            if (!bind_data.HasMoreResults(state.serial_machines)) {
+                return;
+            }
+            try {
+                bind_data.Step(context, output, state.serial_machines);
+                CheckScanEdges(bind_data, state);
+                auto sm = KeyedMachine(state.serial_machines);
+                if (sm && !sm->GetChunkKeys().empty()) {
+                    state.last_key = sm->GetChunkKeys().back();
+                }
+                state.rows_returned += output.size();
+                return;
+            } catch (...) {
+                bool repeated_key = state.repeated_key ||
+                                    std::any_of(state.serial_machines.begin(), state.serial_machines.end(),
+                                                [](RfcReadColumnStateMachine &sm) { return sm.HasRepeatedKey(); });
+                if (!repeated_key || !SwitchToWholeRows(bind_data, state)) {
+                    throw;
+                }
+            }
+            output.Reset();
+        }
+        state.whole_rows->Next(output);
+    }
+
     // Drive one worker of a partitioned scan.
     static void RfcReadTableScanPartitioned(ClientContext &context,
                                             RfcReadTableBindData &bind_data,
-                                            RfcReadTableGlobalState &gstate,
+                                            RfcReadTableScanState &gstate,
                                             RfcReadTableWindowState &lstate,
                                             DataChunk &output)
     {
@@ -245,6 +410,8 @@ namespace duckdb
                 continue;
             }
 
+            CheckWindowEdges(bind_data, gstate, lstate.machines);
+
             // The window is done.  If it yielded fewer rows than it asked for, the
             // table ended inside it -- tell the scheduler to stop handing out new
             // windows.  Workers already holding one still finish it.
@@ -269,25 +436,20 @@ namespace duckdb
     {
         auto &bind_data = data.bind_data->CastNoConst<RfcReadTableBindData>();
 
-        if (data.global_state) {
-            auto &gstate = data.global_state->Cast<RfcReadTableGlobalState>();
-            if (gstate.IsPartitioned()) {
-                if (data.local_state == nullptr) {
-                    return;
-                }
-                auto &lstate = data.local_state->Cast<RfcReadTableWindowState>();
-                RfcReadTableScanPartitioned(context, bind_data, gstate, lstate, output);
+        // The state belongs to this execution, so a re-scan of the same bound plan starts
+        // from the beginning instead of resuming an exhausted cursor.
+        if (data.global_state == nullptr) {
+            throw InternalException("sap_read_table: scan without global state");
+        }
+        auto &state = data.global_state->Cast<RfcReadTableScanState>();
+        if (state.IsPartitioned()) {
+            if (data.local_state == nullptr) {
                 return;
             }
+            auto &lstate = data.local_state->Cast<RfcReadTableWindowState>();
+            RfcReadTableScanPartitioned(context, bind_data, state, lstate, output);
+            return;
         }
-
-        // Serial path. The machines belong to this execution's global state, so a
-        // re-scan of the same bound plan starts from INIT instead of resuming an
-        // exhausted cursor.
-        if (data.global_state == nullptr) {
-            throw InternalException("sap_read_table: serial scan without global state");
-        }
-        auto &serial_machines = data.global_state->Cast<RfcReadTableGlobalState>().serial_machines;
 
         // Loop, because an empty chunk is how a table function says "scan finished".
         // Residual filtering can legitimately reject every row of a batch, and returning
@@ -296,7 +458,8 @@ namespace duckdb
         // and returned 25,578 rows instead of 114,566.  Keep pulling until a batch has a
         // surviving row or the table is genuinely exhausted.
         while (true) {
-            if (! bind_data.HasMoreResults(serial_machines)) {
+            NextSerialChunk(context, bind_data, state, output);
+            if (output.size() == 0) {
 #ifdef __GLIBC__
                 // Scan finished: per-column SDK handles were released at FINISHED
                 // and the streaming reader holds no whole-batch buffers, so hand
@@ -306,8 +469,6 @@ namespace duckdb
 #endif
                 return;
             }
-
-            bind_data.Step(context, output, serial_machines);
             if (! bind_data.HasResidualFilters()) {
                 return;
             }
@@ -350,6 +511,7 @@ namespace duckdb
         duckdb_compat::AddNamedParameter(fun, "FILTER", LogicalType::VARCHAR);
         duckdb_compat::AddNamedParameter(fun, "MAX_ROWS", LogicalType::UINTEGER);
         duckdb_compat::AddNamedParameter(fun, "ROWSKIPS", LogicalType::UINTEGER);
+        duckdb_compat::AddNamedParameter(fun, "WHOLE_ROWS", LogicalType::BOOLEAN);
         duckdb_compat::AddNamedParameter(fun, "READ_TABLE_FUNCTION", LogicalType::VARCHAR);
         duckdb_compat::AddNamedParameter(fun, "READ_TABLE_DELIMITER", LogicalType::VARCHAR);
         duckdb_compat::AddNamedParameter(fun, "SECRET", LogicalType::VARCHAR);

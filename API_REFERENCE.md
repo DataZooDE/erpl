@@ -102,21 +102,34 @@ SELECT * FROM sap_bics_show_cubes();
 Read data from an SAP table or CDS view. Supports projection pushdown, filter pushdown, and parallel reads.
 
 **Every row is one SAP row.** Each projected column is read in its own `RFC_READ_TABLE` call
-and the results are put side by side. When two or more columns are read, every call also
-carries the table's key fields (without the client): each batch is put into key order, and
-every chunk must carry the same keys in every column. If the table changes while it is being
+and the results are put side by side. Every call also carries the table's key fields (without
+the client): each batch is put into key order, and every chunk must carry the same keys in
+every column. If the table changes while it is being
 read, so that the calls return different rows, the query fails with "the table changed while
 it was being read". It never returns a row that mixes values from different SAP rows. Run it
 again. The cost is the key's width added to every column call and one extra pass per batch.
-The key must identify a row. Some tables declare one that repeats: the active table of a BW
-DataStore object with non-cumulative key figures (`/BIC/A<name>2`), or a view. Reading two or
-more columns of such a table fails with "several rows have the same key". Add a filter that
-leaves one row per key, read a single column, or extract the data with ODP.
+
+**A key that repeats, or none.** Matching by key needs a key that identifies a row. Some tables
+declare one that does not: the active table of a BW DataStore object with non-cumulative key
+figures (`/BIC/A<name>2`), or a view. When the column reads meet two rows with the same key, the
+read goes on with whole rows, all columns in one call instead of in parallel, and no row is mixed,
+lost or repeated. A view with no key besides the client cannot be sorted by SAP, and is read whole
+in a single call from the start.
+`WHOLE_ROWS = true` reads whole rows without trying the columns first, `false` never does. Limits:
+- `PARTITIONS` and `ROWSKIPS` count rows in key order, which is not defined among rows with the
+  same key. If the key repeats, such a read fails with "several rows have the same key". With
+  `WHOLE_ROWS = true`, `PARTITIONS` has no effect and `ROWSKIPS` is refused.
+- The rows of one key, or of a view without a key, must fit into one call: 1,310,720 rows, or
+  `fetch_size` if that is larger. More is an error, not a part of the rows.
+- A row with a `STRING` or `RAW` column or more than 512 characters needs SAP Note 2246160, and
+  cannot include a `DECFLOAT` or `UTCLONG` column. Such a read fails if the key repeats: read
+  fewer columns, or add a filter that leaves one row per key.
 
 **Binary columns and keys (GUIDs) are read whole.** `RFC_READ_TABLE`'s fixed-width output has only
-the first half of a `RAW` value, 8 of a GUID's 16 bytes. A read that involves a `RAW` column, or two
-or more columns of a table with a `RAW` key, therefore uses the function's second output
-(`USE_ET_DATA_4_RETURN`, SAP Note 2246160). Columns are still read in parallel and matched by key.
+the first half of a `RAW` value, 8 of a GUID's 16 bytes. A read that involves a `RAW` column or key
+therefore uses the function's second output (`USE_ET_DATA_4_RETURN`, SAP Note 2246160). So does one
+with a `STRING` column, or a column that together with the key has more than 512 characters. Columns
+are still read in parallel and matched by key.
 On a system without that note, reading a `RAW` column fails with "RFC_READ_TABLE on this system
 returns only the first half of its bytes": apply the note, use another reader function, or leave the
 column out. The other columns of such a table can be read; SAP's sort order then keeps rows with
@@ -125,12 +138,11 @@ equal half keys together, and a key that really repeats is not noticed.
 This applies to readers with `RFC_READ_TABLE`'s fixed-width `DATA` layout: `RFC_READ_TABLE`
 itself and Z wrappers around it. Some reads are not covered and are still put side by side by
 position, as before:
-- tables without a key;
 - reads through `/SAPDS/RFC_READ_TABLE*` or another `TBLOUTxxxx`/`ET_DATA` reader. Their rows
   are not padded to fixed offsets, and they have no `GET_SORTED`;
-- reads that include a `STRING`/`XSTRING` column;
-- reads that include a `RAW` column together with a `DECFLOAT` or `UTCLONG` one;
-- reads where a column together with the key does not fit `DATA`'s 512 characters.
+- reads that include a `STRING`, `XSTRING` or `RAW` column, or one that together with the key has
+  more than 512 characters, on a system without SAP Note 2246160 or next to a `DECFLOAT` or
+  `UTCLONG` column.
 
 A row-count mismatch between the column reads still fails the query in these cases too.
 
@@ -144,6 +156,7 @@ A row-count mismatch between the column reads still fails the query in these cas
 | `partitions` | UINTEGER | `erpl_rfc_partitions` | Read this many row ranges in parallel. Same rows, unspecified order |
 | `MAX_ROWS` | UINTEGER | 0 (all) | Maximum rows to return (after skipping `ROWSKIPS` rows) |
 | `ROWSKIPS` | UINTEGER | 0 | Number of leading rows to skip server-side via SAP `ROWSKIPS` (0..2,147,483,647) |
+| `WHOLE_ROWS` | BOOLEAN | automatic | `true`: read all columns of a row in one call. `false`: never. Unset: only if the key repeats or there is none |
 | `READ_TABLE_FUNCTION` | VARCHAR | `erpl_rfc_read_table_function` (default `'RFC_READ_TABLE'`) | RFC function module to use for table extraction (see note) |
 | `READ_TABLE_DELIMITER` | VARCHAR | — | Single printable non-whitespace ASCII character (e.g. `'~'`, `'|'`) for custom or TABLE2 reader functions |
 | `SECRET` | VARCHAR | — | Named secret to use |

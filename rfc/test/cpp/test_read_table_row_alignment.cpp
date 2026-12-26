@@ -83,5 +83,5 @@ TEST_CASE("The duplicate key error names the table, the key and a way out", "[er
 	REQUIRE(msg.find("/BIC/AZMMR032") != std::string::npos);
 	REQUIRE(msg.find("1000 0001") != std::string::npos);
 	REQUIRE(msg.find("same key") != std::string::npos);
-	REQUIRE(msg.find("filter") != std::string::npos);
+	REQUIRE(msg.find("WHOLE_ROWS = true") != std::string::npos);
 }

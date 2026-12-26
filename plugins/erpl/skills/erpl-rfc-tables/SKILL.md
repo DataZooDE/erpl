@@ -40,6 +40,9 @@ tracking; for recurring incremental loads see `erpl-choose-interface`.
    written at the same time (IDoc status updates, postings) can make the calls disagree. erpl then fails
    the query instead of mixing rows. Retry it, or narrow the read with a `WHERE`. `/SAPDS/RFC_READ_TABLE*`
    readers are not key-aligned; read a table that is being written with the default reader.
+9. **"Several rows have the same key" means the declared key does not identify a row** (some BW tables and views).
+   erpl reads such a table in whole rows by itself, but not with `ROWSKIPS` or `partitions`: leave them out, or set
+   `WHOLE_ROWS => true` (then `partitions` has no effect, and `ROWSKIPS` is refused).
 
 ## `sap_read_table(table_name [, …])`
 
@@ -50,6 +53,7 @@ tracking; for recurring incremental loads see `erpl-choose-interface`.
 | `FILTER` | Raw ABAP `WHERE` clause sent to SAP as is (`'CARRID = ''LH'''`) |
 | `MAX_ROWS` | Stop after this many rows (`0` = all), counted after `ROWSKIPS` |
 | `ROWSKIPS` | Skip this many leading rows server-side (`0` = none; max `2147483647`) |
+| `WHOLE_ROWS` | `true`: all columns of a row in one call, `false`: never. Unset: only where the key repeats or there is none |
 | `threads` | Parallel calls across *columns* (wide tables). `0` = erpl decides |
 | `partitions` | Parallel workers across *rows* (narrow, long tables). Rows unordered |
 | `fetch_size` | Concurrent result rows per round-trip; transport only |

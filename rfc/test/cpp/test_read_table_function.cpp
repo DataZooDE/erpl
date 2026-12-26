@@ -551,7 +551,54 @@ TEST_CASE("RfcExtendedOutput reads numbers in any SAP user's notation", "[erpl_r
 	// '1.234' is 1234 or 1.234, and a date is in the user's order.
 	REQUIRE(!RfcExtendedOutput::Carries(RfcType::FromTypeName("D34N", 34, 0)));
 	REQUIRE(!RfcExtendedOutput::Carries(RfcType::FromTypeName("UTCL", 27, 0)));
-	REQUIRE(!RfcExtendedOutput::Carries(RfcType::FromTypeName("STRG", 0, 0)));
+	REQUIRE(RfcExtendedOutput::Carries(RfcType::FromTypeName("STRG", 0, 0)));
+	// A text read next to the key ends where it ends when read alone.
+	REQUIRE(read("STRG", 0, " a b \r\n") == " a b");
+}
+
+TEST_CASE("RfcExtendedOutput sorts keys as SAP does, from either output", "[erpl_rfc][read_table_func]") {
+	auto type = [](const std::string &name, unsigned int length, unsigned int decimals) {
+		return RfcType::FromTypeName(name, length, decimals);
+	};
+	auto ascend = [](const RfcType &t, const std::vector<std::string> &cells) {
+		for (idx_t i = 1; i < cells.size(); i++) {
+			INFO(cells[i - 1] << " before " << cells[i]);
+			REQUIRE(RfcExtendedOutput::SortText(t, cells[i - 1]) < RfcExtendedOutput::SortText(t, cells[i]));
+		}
+	};
+	ascend(type("INT4", 10, 0), {"2.147.483.648-", "1.000-", "999-", "10-", "9-", "0", "9", "10", "999", "1.000"});
+	ascend(type("DEC", 15, 2), {"-10.00", "-9.99", "-0.01", "0.00", "0.01", "9.99", "10.00"});
+	ascend(type("CHAR", 10, 0), {"", " A", "A", "A B", "AA", "a"});
+	ascend(type("NUMC", 4, 0), {"0000", "0009", "0010"});
+	ascend(type("RAW", 4, 0), {"0009FFFF", "000A0000", "FF000000"});
+
+	// DATA pads and has no thousands separators.
+	auto int_type = type("INT4", 10, 0);
+	REQUIRE(RfcExtendedOutput::SortText(int_type, "    32768-") == RfcExtendedOutput::SortText(int_type, "32.768-"));
+	REQUIRE(RfcExtendedOutput::SortText(int_type, "     3132 ") == RfcExtendedOutput::SortText(int_type, "3,132"));
+	REQUIRE(RfcExtendedOutput::SortText(type("CHAR", 10, 0), "USD  ") == "USD");
+}
+
+TEST_CASE("RfcExtendedOutput names a key in a filter", "[erpl_rfc][read_table_func]") {
+	auto literal = [](const std::string &name, unsigned int length, const std::string &cell) {
+		return RfcExtendedOutput::FilterLiteral(RfcType::FromTypeName(name, length, 0), cell);
+	};
+	REQUIRE(literal("CHAR", 10, "1000") == "'1000'");
+	REQUIRE(literal("CHAR", 10, " A  ") == "' A'");
+	REQUIRE(literal("CHAR", 10, "O'Neill' OR '1' = '1") == "'O''Neill'' OR ''1'' = ''1'");
+	// The initial value: ABAP has no empty literal.
+	REQUIRE(literal("CHAR", 10, "") == "' '");
+	REQUIRE(literal("INT4", 10, "32.768-") == "'-32768'");
+	REQUIRE(literal("INT4", 10, "0") == "'0'");
+	REQUIRE(literal("DEC", 15, "-99.99") == "'-99.99'");
+	REQUIRE(literal("DATS", 8, "20251031") == "'20251031'");
+	REQUIRE(literal("RAW", 4, "0A71FFFF") == "'0A71FFFF'");
+	// A binary fraction has no exact text, and one line of OPTIONS has 70 characters.
+	REQUIRE(literal("FLTP", 16, " 2,5000000000000000E-01").empty());
+	REQUIRE(literal("CHAR", 80, std::string(67, 'x')).size() == 69);
+	REQUIRE(literal("CHAR", 80, std::string(68, 'x')).empty());
+	REQUIRE(RfcReadTableBindData::ChunkWhereClause("A = '1' AND FIELD = " + literal("CHAR", 80, std::string(67, 'x')),
+	                                               RfcReadTableBindData::MAX_OPTION_LEN).size() == 2);
 }
 
 TEST_CASE("RfcExtendedOutput keeps numeric keys in numeric order", "[erpl_rfc][read_table_func]") {
@@ -569,10 +616,19 @@ TEST_CASE("RfcExtendedOutput splits a row into exactly its cells", "[erpl_rfc][r
 	REQUIRE(cells == std::vector<std::string>({"USD", "0A71", ""}));
 	REQUIRE(RfcExtendedOutput::Split("", 1, cells));
 	REQUIRE(cells == std::vector<std::string>({""}));
+	// SAP writes a row whose only field is empty as a lone separator.
+	REQUIRE(RfcExtendedOutput::Split("\x1f", 1, cells));
+	REQUIRE(cells == std::vector<std::string>({""}));
 	REQUIRE(RfcExtendedOutput::Split("a~b", 1, cells));
 	// A value that holds the separator: refused, never shifted into the next cell.
 	REQUIRE(!RfcExtendedOutput::Split("a\x1f" "b\x1f" "c", 2, cells));
 	REQUIRE(!RfcExtendedOutput::Split("a", 2, cells));
+	// Behind a column come only the keys, so there it can be told apart.
+	REQUIRE(RfcExtendedOutput::Split("a\x1f" "b\x1f" "K1\x1f" "K2", 3, cells, true));
+	REQUIRE(cells == std::vector<std::string>({"a\x1f" "b", "K1", "K2"}));
+	REQUIRE(RfcExtendedOutput::Split("a\x1f" "b", 1, cells, true));
+	REQUIRE(cells == std::vector<std::string>({"a\x1f" "b"}));
+	REQUIRE(!RfcExtendedOutput::Split("K1", 2, cells, true));
 }
 
 TEST_CASE("LookupSecretOption throws InvalidInputException on wrong secret type", "[erpl_rfc][read_table_func]") {
