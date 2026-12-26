@@ -25,6 +25,13 @@ LOAD erpl;
 
 ## [Unreleased]
 
+### Added
+
+- **[bics]** **`sap_bics_begin` takes `display` and `totals`.** `display => 'KEY'|'TEXT'|'BOTH'` and
+  `totals => 'SHOW'|'HIDE'` apply to every characteristic on rows and columns, so one statement with
+  `return => 'RESULT'` returns plain keys without result rows. Before, that took one `sap_bics_set_char_prop`
+  per characteristic and property.
+
 ## v2026.12.17 — Consistent table reads, execute-time RFC calls, proto logon parity
 
 Two correctness fixes for the RFC scan path. `sap_read_table` no longer risks combining columns of different SAP
