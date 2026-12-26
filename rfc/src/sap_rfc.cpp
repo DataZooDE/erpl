@@ -712,6 +712,19 @@ namespace duckdb
         return desc.result_path == "/DATA" && desc.supports_et_data_switch && desc.HasParam("DELIMITER");
     }
 
+    bool RfcExtendedOutput::CutInData(const RfcType &type)
+    {
+        switch (type.GetTypeId()) {
+            case RFCTYPE_BYTE:
+            case RFCTYPE_INT2:
+            case RFCTYPE_INT:
+            case RFCTYPE_INT8:
+                return true;
+            default:
+                return false;
+        }
+    }
+
     bool RfcExtendedOutput::Carries(const RfcType &type)
     {
         switch (type.GetTypeId()) {
@@ -1242,10 +1255,11 @@ namespace duckdb
         // 'SAPDEMO_...'), so FIELDS' offsets do not locate anything; ET_DATA rows are not
         // cut at offsets either.
         //
-        // What DATA cannot carry -- RAW and STRING, or a column that with the key has more
-        // than 512 characters -- needs RfcExtendedOutput. It spells keys differently from
+        // What DATA cannot carry -- RAW and STRING, a signed integer's extreme values, or a
+        // column that with the key has more than 512 characters -- needs RfcExtendedOutput. It spells keys differently from
         // DATA, so every column of the scan goes through it. If a column's type cannot, the
-        // scan is not aligned; with only the key RAW, DATA and half the key it is. A STRING
+        // scan is not aligned; with only the key RAW or an integer, DATA and the cut key it is
+        // (a cut integer then fails loudly when it is converted). A STRING
         // in the key is not in DATA at all: SAP leaves it out without a message.
         align_rows = false;
         extended_rows = false;
@@ -1256,9 +1270,9 @@ namespace duckdb
         bool any_data_column = false;
         bool data_carries = true;
         bool extended_carries = RfcExtendedOutput::IsAvailable(*desc);
-        bool any_raw_key = false;
+        bool data_cuts = false;
         for (auto &type : align_key_types) {
-            any_raw_key |= type.GetTypeId() == RFCTYPE_BYTE;
+            data_cuts |= RfcExtendedOutput::CutInData(type);
             data_carries &= !type.IsStringType();
             extended_carries &= RfcExtendedOutput::Carries(type);
         }
@@ -1270,12 +1284,13 @@ namespace duckdb
             auto &type = column_types[column_id];
             data_carries &= !type.IsStringType() && type.GetTypeId() != RFCTYPE_BYTE &&
                             column_widths[column_id] + 1 + align_key_width <= RfcReadRowAlignment::MAX_DATA_WIDTH;
+            data_cuts |= RfcExtendedOutput::CutInData(type);
             extended_carries &= RfcExtendedOutput::Carries(type);
         }
         if (!any_data_column) {
             return;
         }
-        extended_rows = extended_carries && (!data_carries || any_raw_key);
+        extended_rows = extended_carries && (!data_carries || data_cuts);
         align_rows = extended_rows || data_carries;
     }
 

@@ -155,9 +155,11 @@ namespace duckdb
         auto &fields = reader->fields;
         bool data_carries = true;
         bool extended_carries = RfcExtendedOutput::IsAvailable(*desc);
+        bool data_cuts = false;
         auto add = [&](const std::string &name, const RfcType &type) {
             fields.push_back({name, type});
             data_carries &= !type.IsStringType() && type.GetTypeId() != RFCTYPE_BYTE;
+            data_cuts |= RfcExtendedOutput::CutInData(type);
             extended_carries &= RfcExtendedOutput::Carries(type);
         };
         idx_t width = 0;
@@ -202,7 +204,7 @@ namespace duckdb
                             "after SAP Note 2246160 is applied. Read fewer columns";
             return nullptr;
         }
-        reader->extended = !data_carries;
+        reader->extended = !data_carries || (data_cuts && extended_carries);
 
         RfcWholeRowPager::Limits limits;
         auto fetch_size = bind_data.EffectiveFetchSize();

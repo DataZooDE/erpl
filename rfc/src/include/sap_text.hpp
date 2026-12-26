@@ -6,8 +6,8 @@ namespace duckdb
 {
 	// Blanks at the ends of a text, for every text that may come from SAP or a user.
 	//
-	// Not StringUtil::Trim: up to DuckDB 1.5 it takes every byte above 0x7F for a blank, so
-	// 'Malmö' became 'Malm', 'Österreich' 'sterreich', and a Japanese text empty.
+	// Not StringUtil::Trim: up to DuckDB 1.5 it takes every byte above 0x7F at the end for a
+	// blank, so 'Malmö' became 'Malm', 'città' 'citt', and a Japanese text empty.
 	namespace erpl_text
 	{
 		// What uc2std(..., rtrim = true) removes.

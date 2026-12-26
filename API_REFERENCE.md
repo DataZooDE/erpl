@@ -136,6 +136,13 @@ returns only the first half of its bytes": apply the note, use another reader fu
 column out. The other columns of such a table can be read; SAP's sort order then keeps rows with
 equal half keys together, and a key that really repeats is not noticed.
 
+**Integers use the second output too.** The fixed-width output gives `INT2` 5, `INT4` 10 and `INT8`
+19 characters and puts the sign at the end, so a negative number with that many digits does not fit
+(`INT4` from -1,000,000,000 down). A read that involves such a column therefore uses
+`USE_ET_DATA_4_RETURN` as well, which has the whole number. That output cannot carry `DECFLOAT` or
+`UTCLONG`: next to such a column, or on a system without the note, these numbers fail with "the
+number does not fit into RFC_READ_TABLE's fixed-width output". Read the integer without that column.
+
 This applies to readers with `RFC_READ_TABLE`'s fixed-width `DATA` layout: `RFC_READ_TABLE`
 itself and Z wrappers around it. Some reads are not covered and are still put side by side by
 position, as before:

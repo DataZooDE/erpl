@@ -16,10 +16,13 @@
 #              DECFLOAT is DOUBLE and an initial TIMS is 00:00:00 (decided with #255).
 #
 #              Not asserted on the read path: what RFC_READ_TABLE itself renders lossily
-#              into its fixed-width text (INT2/4/8 minima become '*768-', FLTP is cut to nine
-#              digits, DECFLOAT rounded). Those are limits of SAP's function module, pinned
-#              below where they fail loudly; the invoke path carries them exactly and is
-#              asserted in full. Reads with a RAW column use another output, see
+#              into its fixed-width DATA text (FLTP is cut to nine digits, DECFLOAT
+#              rounded); the invoke path carries them exactly and is asserted in full.
+#              The integer minima do not fit DATA either (the sign goes at the end,
+#              '*768-'), so a scan with a signed integer reads RFC_READ_TABLE's second
+#              output, ET_DATA, which has the whole number. ET_DATA cannot carry
+#              DECFLOAT or UTCLONG: an integer next to one of those still fails loudly.
+#              Reads with a RAW column use ET_DATA too, see
 #              sap_read_table_guid_keys.test.
 # group: [rfc]
 
@@ -273,12 +276,34 @@ NONBMP	UT	NULL
 NONBMP	WAERS	(empty)
 
 
+# --- sap_read_table: the integer extremes -------------------------------------------
+# The negative minima need every digit and the sign: more than DATA's field holds.
+
+query TIII
+SELECT trim(ROW_ID), I2, I4, I8 FROM sap_read_table('ZERPL_TYPES_BV', COLUMNS = ['ROW_ID','I2','I4','I8'])
+WHERE trim(ROW_ID) IN ('MAX', 'NEG', 'ZERO', 'SMALL') ORDER BY 1;
+----
+MAX	32767	2147483647	9223372036854775807
+NEG	-32768	-2147483648	-9223372036854775808
+SMALL	1	1	1
+ZERO	0	0	0
+
+query TIII
+SELECT trim(ROW_ID), I2, I4, I8 FROM sap_read_table('ZERPL_TYPES_BV', COLUMNS = ['ROW_ID','I2','I4','I8'], WHOLE_ROWS = true)
+WHERE trim(ROW_ID) IN ('MAX', 'NEG', 'ZERO', 'SMALL') ORDER BY 1;
+----
+MAX	32767	2147483647	9223372036854775807
+NEG	-32768	-2147483648	-9223372036854775808
+SMALL	1	1	1
+ZERO	0	0	0
+
 # --- sap_read_table: what RFC_READ_TABLE cannot carry fails loudly ------------------
-# The server renders INT2's minimum into a five-character field as '*768-'. That is
-# SAP's own truncation; reading it must fail with the text, never yield a number.
+# With a UTCLONG column the scan stays on DATA, where the server renders INT2's minimum
+# into a five-character field as '*768-'. Reading it must fail with the text, never
+# yield a number.
 
 statement error
-SELECT * FROM sap_read_table('ZERPL_TYPES_BV', COLUMNS = ['ROW_ID', 'I2']);
+SELECT * FROM sap_read_table('ZERPL_TYPES_BV', COLUMNS = ['ROW_ID','I2','UT']);
 ----
 *768-
 

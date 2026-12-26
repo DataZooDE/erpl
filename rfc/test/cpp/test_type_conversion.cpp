@@ -846,6 +846,9 @@ TEST_CASE("ConvertCsvValue handles trailing minus on signed numeric types and ke
     auto int4 = RfcType::FromTypeName("INT4", 4, 0);
     REQUIRE(int4.ConvertCsvValue(Value("  42-")) == Value::BIGINT(-42));
     REQUIRE_THROWS(int4.ConvertCsvValue(Value("+42-")));
+    // What SAP writes for a number that does not fit into the fixed-width output.
+    REQUIRE_THROWS_WITH(int4.ConvertCsvValue(Value("*47483648-")),
+                        Catch::Contains("*47483648-") && Catch::Contains("does not fit"));
 
     auto int8 = RfcType::FromTypeName("INT8", 8, 0);
     REQUIRE(int8.ConvertCsvValue(Value(" 9876543210-")) == Value::BIGINT(-9876543210LL));

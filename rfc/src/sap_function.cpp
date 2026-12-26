@@ -1145,6 +1145,13 @@ RfcFieldDesc::RfcFieldDesc(const RFC_FIELD_DESC& sap_desc) : _desc_handle(sap_de
                 if (normalized.empty()) {
                     return Value(target);
                 }
+                if (normalized[0] == '*') {
+                    // SAP replaces the front of a number that does not fit its field.
+                    throw InvalidInputException(
+                        "SAP wrote '%s', the number does not fit into RFC_READ_TABLE's fixed-width output. Read "
+                        "the column without a DECFLOAT or UTCLONG column next to it, and see SAP Note 2246160.",
+                        normalized);
+                }
                 return Value(normalized).DefaultCastAs(target);
             }
             default:

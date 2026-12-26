@@ -806,3 +806,21 @@ TEST_CASE("SAP's refusal to sort a view is recognised in English and German", "[
 	REQUIRE_FALSE(IsSortRefusedError(message("The parser produced the error: Only the prefixed l")));
 	REQUIRE_FALSE(IsSortRefusedError("Failed to invoke function: TABLE_NOT_AVAILABLE"));
 }
+
+TEST_CASE("the types DATA cuts make a scan take the second output", "[erpl_rfc][read_table_func]") {
+	auto cut = [](const char *name, unsigned int length) {
+		return RfcExtendedOutput::CutInData(RfcType::FromTypeName(name, length, 0));
+	};
+	// RAW: half the hex digits. Signed integers: the sign goes at the end of a field too
+	// narrow for a negative number with all its digits.
+	REQUIRE(cut("RAW", 16));
+	REQUIRE(cut("INT2", 2));
+	REQUIRE(cut("INT4", 4));
+	REQUIRE(cut("INT8", 8));
+	REQUIRE_FALSE(cut("CHAR", 10));
+	REQUIRE_FALSE(cut("INT1", 1));
+	REQUIRE_FALSE(cut("DATS", 8));
+	REQUIRE_FALSE(cut("DATN", 8));
+	REQUIRE_FALSE(cut("DEC", 15));
+	REQUIRE_FALSE(cut("UTCL", 27));
+}

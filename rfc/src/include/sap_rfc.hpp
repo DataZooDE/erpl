@@ -252,7 +252,10 @@ namespace duckdb
 	// as a key it no longer tells rows apart. ET_DATA carries every byte. Its rows are
 	// joined by a separator instead of padded, and numbers follow the SAP user's
 	// notation (3132 is '3.132'), so it is used only where DATA cannot carry the row:
-	// RAW and STRING fields, and rows of more than 512 characters.
+	// RAW and STRING fields, signed integers, and rows of more than 512 characters.
+	//
+	// Signed integers: DATA gives INT2 5, INT4 10 and INT8 19 characters and puts the sign
+	// at the END, so a negative number with all its digits arrives as '*47483648-'.
 	struct RfcExtendedOutput {
 		// Joins the fields of a row. A control character, because CHAR data can hold any
 		// printable one; ReadTable's configured delimiter is for the reader's DATA.
@@ -263,6 +266,9 @@ namespace duckdb
 		// Whether a cell of this type can be read back from ET_DATA whatever notation the
 		// SAP user has. Not DECFLOAT ('1.234' is 1234 or 1.234) nor UTCLONG (date format).
 		static bool Carries(const RfcType &type);
+		// Whether DATA can hand out a wrong or unreadable value for this type, so that a
+		// scan with such a column takes ET_DATA where it can.
+		static bool CutInData(const RfcType &type);
 		// The cell as DATA would spell it, for ConvertCsvValue.
 		static std::string CellText(const RfcType &type, const std::string &cell);
 		// The cell as part of a row's key: numbers in numeric order.

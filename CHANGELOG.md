@@ -65,7 +65,12 @@ LOAD erpl;
   `DATA_BUFFER_EXCEEDED`.
 - **[rfc]** **An empty `STRING` is empty.** It came back as `~`, the separator erpl passes to `RFC_READ_TABLE`.
 - **[bics]** **Values that start or end in a letter above ASCII reach BW whole.** With DuckDB 1.5, a filter or variable
-  value `Malmö` was sent as `Malm`, and `Österreich` as `sterreich`. DuckDB 2.0 was not affected.
+  value `Malmö` was sent as `Malm`, and `città` as `citt`. DuckDB 2.0 was not affected.
+- **[rfc]** **`sap_read_table` reads the smallest integers.** An `INT4` of -1,000,000,000 or below failed with a cast
+  error, as did `INT2` from -10000 and `INT8` from 19 digits down: `RFC_READ_TABLE`'s fixed-width output has no room
+  for all the digits and the sign. Scans with such a column now use the function's second output (SAP Note 2246160).
+  Next to a `DECFLOAT` or `UTCLONG` column, or without the note, these values still fail, now with a message that
+  says so.
 - **[rfc]** **`sap_read_table` returns whole GUIDs.** `RFC_READ_TABLE`'s fixed-width output holds only half of a `RAW`
   value, so a `RAW(16)` column came back with 8 of its 16 bytes, and joins on it could match the wrong rows. Reads that
   involve a `RAW` column or key now use the function's second output (SAP Note 2246160), where rows are matched by the
