@@ -34,7 +34,7 @@ LOAD erpl;
 - **[bics]** **`units => 'SHOW'` on `sap_bics_result` and `sap_bics_begin`** adds a column `<name>__UNIT` with the currency
   or unit of each value, and `*` where BW added up different ones. Before, such a sum looked like any other.
 - **[rfc]** **`WHOLE_ROWS` on `sap_read_table`.** `true` reads all columns of a row in one RFC call instead of each
-  column in its own, `false` never does. Unset, erpl does it where the key repeats or there is none.
+  column in its own, `false` never does. Unset, erpl does it where the key repeats or SAP cannot sort by it.
 
 ### Changed
 
@@ -54,8 +54,11 @@ LOAD erpl;
   a BW DataStore object with non-cumulative key figures, some views), values of different rows ended up in one
   row, and a single column lost some rows and repeated others, all without an error. Such a read now goes on with
   whole rows. With `ROWSKIPS` or `PARTITIONS` it is an error.
-- **[rfc]** **`sap_read_table` reads views that have no key.** SAP refuses to sort them, so every read failed with
-  `ORDER BY PRIMARY KEY`, even of one column. They are now read in a single call.
+- **[rfc]** **`sap_read_table` reads views that SAP cannot sort.** That is about a tenth of a system's views: those
+  without a key, and those whose fields are all key fields. Every read failed with `ORDER BY PRIMARY KEY`, even of
+  one column. They are now read in a single call.
+- **[rfc]** **`sap_read_table` reads several columns of a table with a text in its key** (`SSTRING`, `STRING`). SAP
+  leaves such a field out of its fixed-width output, so the rows could not be matched and the read failed.
 - **[rfc]** **Reads with a `STRING` column, or one of more than 512 characters with the key, are matched by key** like
   all others, where SAP Note 2246160 is applied. They were put together by position.
 - **[rfc]** **`sap_read_table` reads `CHAR` columns of more than 512 characters.** They failed with

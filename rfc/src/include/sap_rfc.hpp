@@ -184,6 +184,9 @@ namespace duckdb
 	                                                                   const std::string &table_name);
 	// Whether a failed call is worth another attempt: the connection was lost.
 	bool IsRetryableRfcError(const std::string &error_message);
+	// Whether SAP refused to sort a view by its key (GET_SORTED). ABAP's ORDER BY PRIMARY KEY
+	// has rules a view's key need not follow, and a view without a key never does.
+	bool IsSortRefusedError(const std::string &error_message);
 
 	std::string SanitizeForErrorMessage(const std::string &input, size_t max_len = 32);
 	void ValidateReadTableFunctionName(const std::string &name);
@@ -435,6 +438,7 @@ namespace duckdb
 			// execution from init-global; ReleasePersistentSlot() returns a slot when
 			// its connection is dropped.
 			std::atomic<unsigned int> persistent_slots_used{0};
+			std::atomic<bool> sort_refused{false};
 			// Filters that could not be translated into OPTIONS, keyed by projected
 			// column index.  Copied because the TableFilterSet belongs to the plan.
 			std::vector<std::pair<idx_t, duckdb::unique_ptr<TableFilter>>> residual_filters;
@@ -523,6 +527,10 @@ namespace duckdb
 			// where the column reads cannot be put together.
 			void SetWholeRows(std::optional<bool> n) { whole_rows = n; }
 			std::optional<bool> GetWholeRows() const { return whole_rows; }
+			// SAP refused to sort this view, so it can only be read in one call. Stays set:
+			// the view is the same in the next execution.
+			void SetSortRefused() { sort_refused = true; }
+			bool IsSortRefused() const { return sort_refused; }
 			void SetRowSkips(unsigned int n);
 			unsigned int GetRowSkips() const { return rowskips; }
 			unsigned int EffectiveFetchSize() const {

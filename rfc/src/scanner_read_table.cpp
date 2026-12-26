@@ -149,18 +149,23 @@ namespace duckdb
         // runs the column-parallel path exactly as it always has.
         auto partitions = bind_data.GetPartitionCount();
 
-        // Whole rows instead of columns: on request, and for a view without a key (the client
-        // is none). SAP can neither sort it nor skip rows of it, so it takes a single call,
-        // even for one column, for count(*), and with PARTITIONS.
+        // Whole rows instead of columns: on request, and for a view that SAP does not sort. It
+        // cannot skip rows of it either, so that takes a single call, even for one column, for
+        // count(*), and with PARTITIONS. SAP sorts no view without a key (the client is none);
+        // for others the first call shows it, which has to come before the partitions start.
         auto data_columns = std::count_if(column_ids.begin(), column_ids.end(),
                                           [](const column_t &id) { return !IsRowIdColumnId(id); });
         auto whole_rows = bind_data.GetWholeRows();
         bool requested = whole_rows && *whole_rows && data_columns > 0;
-        bool no_key = bind_data.GetAlignKeyFields().empty() && (!whole_rows || *whole_rows) &&
-                      bind_data.GetRowSkips() == 0;
-        if (requested || no_key) {
+        bool may_be_whole = (!whole_rows || *whole_rows) && bind_data.GetRowSkips() == 0;
+        bool no_key = bind_data.GetAlignKeyFields().empty();
+        if (may_be_whole && partitions > 1 && !requested && !no_key && !bind_data.IsSortRefused()) {
+            RfcWholeRowReader::ProbeSort(bind_data);
+        }
+        if (requested || (may_be_whole && (no_key || bind_data.IsSortRefused()))) {
             std::string why_not;
             auto state = make_uniq<RfcReadTableScanState>(1, nullptr);
+            state->column_ids = column_ids;
             state->whole_rows = RfcWholeRowReader::Create(bind_data, column_ids, why_not);
             if (state->whole_rows) {
                 return std::move(state);
@@ -294,8 +299,9 @@ namespace duckdb
         }
     }
 
-    // Goes on with whole rows after the column reads found that the key repeats. The rows
-    // returned so far had a key each of their own, so they are the first ones in key order.
+    // Goes on with whole rows after the column reads found that the key repeats, or that SAP
+    // does not sort the view. The rows returned so far had a key each of their own, so they
+    // are the first ones in key order.
     static bool SwitchToWholeRows(RfcReadTableBindData &bind_data, RfcReadTableScanState &state)
     {
         auto whole_rows = bind_data.GetWholeRows();
@@ -307,8 +313,8 @@ namespace duckdb
         if (!reader || !reader->ResumeAfter(state.rows_returned, state.last_key)) {
             return false;
         }
-        ERPL_TRACE_INFO("sap_rfc", StringUtil::Format("sap_read_table('%s'): the key repeats, reading whole rows",
-                                                      bind_data.table_name));
+        ERPL_TRACE_INFO("sap_rfc", StringUtil::Format("sap_read_table('%s'): the key repeats or SAP does not sort by it, "
+                                                      "reading whole rows", bind_data.table_name));
         state.whole_rows = std::move(reader);
         state.serial_machines.clear();
         return true;
@@ -318,29 +324,35 @@ namespace duckdb
     static void NextSerialChunk(ClientContext &context, RfcReadTableBindData &bind_data, RfcReadTableScanState &state,
                                 DataChunk &output)
     {
-        if (!state.whole_rows) {
+        const bool whole = state.whole_rows != nullptr;
+        const bool sort_refused = bind_data.IsSortRefused();
+        try {
+            if (whole) {
+                state.whole_rows->Next(output);
+                return;
+            }
             if (!bind_data.HasMoreResults(state.serial_machines)) {
                 return;
             }
-            try {
-                bind_data.Step(context, output, state.serial_machines);
-                CheckScanEdges(bind_data, state);
-                auto sm = KeyedMachine(state.serial_machines);
-                if (sm && !sm->GetChunkKeys().empty()) {
-                    state.last_key = sm->GetChunkKeys().back();
-                }
-                state.rows_returned += output.size();
-                return;
-            } catch (...) {
-                bool repeated_key = state.repeated_key ||
-                                    std::any_of(state.serial_machines.begin(), state.serial_machines.end(),
-                                                [](RfcReadColumnStateMachine &sm) { return sm.HasRepeatedKey(); });
-                if (!repeated_key || !SwitchToWholeRows(bind_data, state)) {
-                    throw;
-                }
+            bind_data.Step(context, output, state.serial_machines);
+            CheckScanEdges(bind_data, state);
+            auto sm = KeyedMachine(state.serial_machines);
+            if (sm && !sm->GetChunkKeys().empty()) {
+                state.last_key = sm->GetChunkKeys().back();
             }
-            output.Reset();
+            state.rows_returned += output.size();
+            return;
+        } catch (...) {
+            // The first call shows that SAP does not sort, so nothing has been returned yet.
+            bool newly_refused = !sort_refused && bind_data.IsSortRefused();
+            bool repeated_key = !whole && (state.repeated_key ||
+                                           std::any_of(state.serial_machines.begin(), state.serial_machines.end(),
+                                                       [](RfcReadColumnStateMachine &sm) { return sm.HasRepeatedKey(); }));
+            if (!(newly_refused || repeated_key) || !SwitchToWholeRows(bind_data, state)) {
+                throw;
+            }
         }
+        output.Reset();
         state.whole_rows->Next(output);
     }
 

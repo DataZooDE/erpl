@@ -794,3 +794,15 @@ TEST_CASE("Trimming a text removes blanks only", "[erpl_rfc][text]") {
 	REQUIRE(trim(std::string("a\0\0", 3)) == "a");
 	REQUIRE(trim(" \n ").empty());
 }
+
+TEST_CASE("SAP's refusal to sort a view is recognised in English and German", "[erpl_rfc][read_table_func]") {
+	// As SAP sends it: the parser's message is cut off at 50 characters.
+	auto message = [](const std::string &text) {
+		return "Failed to invoke function:\n--- RFC error info: RFC_ABAP_EXCEPTION ---\n\tMessage: ID:SAIS Type:E "
+		       "Number:000 DB_Error onIWEEKDAY:" + text + "\n\tKey: OPTION_NOT_VALID\n\tAbapMsgClass: SAIS";
+	};
+	REQUIRE(IsSortRefusedError(message("The parser produced the error: \"ORDER BY PRIMARY K")));
+	REQUIRE(IsSortRefusedError(message("Der Parser lieferte den Fehler: \"ORDER BY PRIMARY ")));
+	REQUIRE_FALSE(IsSortRefusedError(message("The parser produced the error: Only the prefixed l")));
+	REQUIRE_FALSE(IsSortRefusedError("Failed to invoke function: TABLE_NOT_AVAILABLE"));
+}

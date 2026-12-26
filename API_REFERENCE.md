@@ -113,13 +113,15 @@ again. The cost is the key's width added to every column call and one extra pass
 declare one that does not: the active table of a BW DataStore object with non-cumulative key
 figures (`/BIC/A<name>2`), or a view. When the column reads meet two rows with the same key, the
 read goes on with whole rows, all columns in one call instead of in parallel, and no row is mixed,
-lost or repeated. A view with no key besides the client cannot be sorted by SAP, and is read whole
-in a single call from the start.
+lost or repeated. Some views SAP cannot sort at all: those with no key besides the client, and those
+whose fields are all key fields, about a tenth of a system's views. They are read whole in a single
+call.
 `WHOLE_ROWS = true` reads whole rows without trying the columns first, `false` never does. Limits:
 - `PARTITIONS` and `ROWSKIPS` count rows in key order, which is not defined among rows with the
   same key. If the key repeats, such a read fails with "several rows have the same key". With
-  `WHOLE_ROWS = true`, `PARTITIONS` has no effect and `ROWSKIPS` is refused.
-- The rows of one key, or of a view without a key, must fit into one call: 1,310,720 rows, or
+  `WHOLE_ROWS = true`, or for a view that SAP cannot sort, `PARTITIONS` has no effect and `ROWSKIPS`
+  is refused.
+- The rows of one key, or of a view that SAP cannot sort, must fit into one call: 1,310,720 rows, or
   `fetch_size` if that is larger. More is an error, not a part of the rows.
 - A row with a `STRING` or `RAW` column or more than 512 characters needs SAP Note 2246160, and
   cannot include a `DECFLOAT` or `UTCLONG` column. Such a read fails if the key repeats: read
@@ -156,7 +158,7 @@ A row-count mismatch between the column reads still fails the query in these cas
 | `partitions` | UINTEGER | `erpl_rfc_partitions` | Read this many row ranges in parallel. Same rows, unspecified order |
 | `MAX_ROWS` | UINTEGER | 0 (all) | Maximum rows to return (after skipping `ROWSKIPS` rows) |
 | `ROWSKIPS` | UINTEGER | 0 | Number of leading rows to skip server-side via SAP `ROWSKIPS` (0..2,147,483,647) |
-| `WHOLE_ROWS` | BOOLEAN | automatic | `true`: read all columns of a row in one call. `false`: never. Unset: only if the key repeats or there is none |
+| `WHOLE_ROWS` | BOOLEAN | automatic | `true`: read all columns of a row in one call. `false`: never. Unset: only if the key repeats or SAP cannot sort by it |
 | `READ_TABLE_FUNCTION` | VARCHAR | `erpl_rfc_read_table_function` (default `'RFC_READ_TABLE'`) | RFC function module to use for table extraction (see note) |
 | `READ_TABLE_DELIMITER` | VARCHAR | — | Single printable non-whitespace ASCII character (e.g. `'~'`, `'|'`) for custom or TABLE2 reader functions |
 | `SECRET` | VARCHAR | — | Named secret to use |

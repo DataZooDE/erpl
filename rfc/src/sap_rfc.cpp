@@ -1245,7 +1245,8 @@ namespace duckdb
         // What DATA cannot carry -- RAW and STRING, or a column that with the key has more
         // than 512 characters -- needs RfcExtendedOutput. It spells keys differently from
         // DATA, so every column of the scan goes through it. If a column's type cannot, the
-        // scan is not aligned; with only the key RAW, DATA and half the key it is.
+        // scan is not aligned; with only the key RAW, DATA and half the key it is. A STRING
+        // in the key is not in DATA at all: SAP leaves it out without a message.
         align_rows = false;
         extended_rows = false;
         auto desc = read_table_descriptor;
@@ -1255,6 +1256,12 @@ namespace duckdb
         bool any_data_column = false;
         bool data_carries = true;
         bool extended_carries = RfcExtendedOutput::IsAvailable(*desc);
+        bool any_raw_key = false;
+        for (auto &type : align_key_types) {
+            any_raw_key |= type.GetTypeId() == RFCTYPE_BYTE;
+            data_carries &= !type.IsStringType();
+            extended_carries &= RfcExtendedOutput::Carries(type);
+        }
         for (auto &column_id : column_ids) {
             if (IsRowIdColumnId(column_id)) {
                 continue;
@@ -1268,8 +1275,6 @@ namespace duckdb
         if (!any_data_column) {
             return;
         }
-        bool any_raw_key = std::any_of(align_key_types.begin(), align_key_types.end(),
-                                       [](const RfcType &type) { return type.GetTypeId() == RFCTYPE_BYTE; });
         extended_rows = extended_carries && (!data_carries || any_raw_key);
         align_rows = extended_rows || data_carries;
     }
@@ -2353,6 +2358,14 @@ namespace duckdb
         return false;
     }
 
+    bool IsSortRefusedError(const std::string &error_message)
+    {
+        // The parser's message is cut off at 50 characters, in English after "ORDER BY PRIMARY
+        // K" and in German before the K.
+        return error_message.find("OPTION_NOT_VALID") != std::string::npos &&
+               error_message.find("ORDER BY") != std::string::npos;
+    }
+
     RfcReadColumnStateMachine::RfcReadColumnStateMachine(RfcReadTableBindData* bind_data, idx_t column_idx, unsigned int limit)
         : limit(limit), column_idx(column_idx), bind_data(bind_data)
     {
@@ -2966,11 +2979,11 @@ namespace duckdb
                             continue;
                         }
                     }
-                    if (bind_data->GetAlignKeyFields().empty() &&
-                        err_msg.find("ORDER BY PRIMARY K") != std::string::npos) {
+                    if (IsSortRefusedError(err_msg)) {
+                        bind_data->SetSortRefused();
                         throw InvalidInputException(
-                            "sap_read_table('%s'): SAP cannot sort it, because it has no key besides the client. It can "
-                            "only be read in one call: without ROWSKIPS and WHOLE_ROWS = false, and without combining a "
+                            "sap_read_table('%s'): SAP cannot sort this view by its key, or it has none. It can only be "
+                            "read in one call: without ROWSKIPS and WHOLE_ROWS = false, and without combining a "
                             "DECFLOAT or UTCLONG column with a STRING or RAW one.",
                             SanitizeForErrorMessage(bind_data->table_name));
                     }

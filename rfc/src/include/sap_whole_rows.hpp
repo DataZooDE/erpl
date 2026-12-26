@@ -17,7 +17,8 @@ namespace duckdb
 	// The columns of a scan are normally read in a call each and matched by key
 	// (RfcReadRowAlignment). That needs a key no two rows share. BW's generated views and
 	// some DataStore tables declare one that repeats, and a view may declare none. SAP does
-	// not sort such a view, and without sorting there are no pages: it is read in one call.
+	// not sort a view without a key, nor every view with one (IsSortRefusedError), and
+	// without sorting there are no pages: it is read in one call.
 	//
 	// Whole rows need no matching, but pages do have a problem: SAP sorts by the key, and
 	// returns rows with equal keys in a different order in every call. A page that ends
@@ -92,6 +93,10 @@ namespace duckdb
 			// The next chunk; empty at the end.
 			void Next(DataChunk &output);
 
+			// Asks SAP for one row, to find out whether it sorts the table. If not, the bind
+			// data's IsSortRefused is set.
+			static void ProbeSort(RfcReadTableBindData &bind_data);
+
 			// The key of one row, as the column reads spell it; empty behind the last row.
 			static std::string KeyAt(RfcReadTableBindData &bind_data, idx_t row);
 
@@ -102,6 +107,8 @@ namespace duckdb
 			};
 
 			explicit RfcWholeRowReader(RfcReadTableBindData &bind_data) : bind_data(bind_data) { }
+			// The column that is cheapest to read when only the number of rows matters.
+			static idx_t CountedColumn(RfcReadTableBindData &bind_data);
 			std::vector<std::string> Fetch(idx_t skip, idx_t count, const std::string *like);
 			std::vector<std::string> Call(std::vector<Value> &args);
 			// The keys at the front of a row, or of what GetChunkKeys returned, so that they

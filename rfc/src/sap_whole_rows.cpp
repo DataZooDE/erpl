@@ -160,12 +160,15 @@ namespace duckdb
             data_carries &= !type.IsStringType() && type.GetTypeId() != RFCTYPE_BYTE;
             extended_carries &= RfcExtendedOutput::Carries(type);
         };
-        auto &key_names = bind_data.GetAlignKeyFields();
-        for (idx_t k = 0; k < key_names.size(); k++) {
-            add(key_names[k], bind_data.GetAlignKeyTypes()[k]);
+        idx_t width = 0;
+        if (!bind_data.IsSortRefused()) {
+            auto &key_names = bind_data.GetAlignKeyFields();
+            for (idx_t k = 0; k < key_names.size(); k++) {
+                add(key_names[k], bind_data.GetAlignKeyTypes()[k]);
+            }
+            width = bind_data.GetAlignKeyWidth();
         }
         reader->key_count = fields.size();
-        idx_t width = bind_data.GetAlignKeyWidth();
         auto column_names = bind_data.GetRfcColumnNames();
         for (auto &column_id : column_ids) {
             if (IsRowIdColumnId(column_id)) {
@@ -183,16 +186,8 @@ namespace duckdb
         }
 
         if (fields.empty()) {
-            // count(*) without a key: any column will do, and one that DATA carries is cheapest.
-            idx_t counted = 0;
-            for (idx_t c = 0; c < column_names.size(); c++) {
-                auto type = bind_data.GetColumnType((unsigned int)c);
-                if (!type.IsStringType() && type.GetTypeId() != RFCTYPE_BYTE &&
-                    bind_data.GetColumnWidth((unsigned int)c) <= RfcReadRowAlignment::MAX_DATA_WIDTH) {
-                    counted = c;
-                    break;
-                }
-            }
+            // count(*) without a key.
+            auto counted = CountedColumn(bind_data);
             add(column_names[counted], bind_data.GetColumnType((unsigned int)counted));
             width = bind_data.GetColumnWidth((unsigned int)counted);
         }
@@ -216,7 +211,8 @@ namespace duckdb
         // A small fetch_size must not make a read fail, so only one above the default counts.
         limits.max_call_rows = fetch_size == 0 ? 0 : std::max<idx_t>(fetch_size, MAX_CALL_ROWS);
         auto self = reader.get();
-        // SAP rejects GET_SORTED for a view that has no key besides the client.
+        // SAP rejects GET_SORTED for a view that has no key besides the client, and for some that
+        // have one: then this reader is made again without it (IsSortRefused).
         reader->sorted = reader->key_count > 0 && desc->HasParam("GET_SORTED");
         RfcWholeRowPager::KeyOf key_of;
         if (reader->sorted) {
@@ -236,6 +232,41 @@ namespace duckdb
         }
         pager->ResumeAfter(row_count, SortKey(key));
         return true;
+    }
+
+    idx_t RfcWholeRowReader::CountedColumn(RfcReadTableBindData &bind_data)
+    {
+        // Any column will do, and one that DATA carries is cheapest.
+        auto columns = bind_data.GetRfcColumnNames().size();
+        for (idx_t c = 0; c < columns; c++) {
+            auto type = bind_data.GetColumnType((unsigned int)c);
+            if (!type.IsStringType() && type.GetTypeId() != RFCTYPE_BYTE &&
+                bind_data.GetColumnWidth((unsigned int)c) <= RfcReadRowAlignment::MAX_DATA_WIDTH) {
+                return c;
+            }
+        }
+        return 0;
+    }
+
+    void RfcWholeRowReader::ProbeSort(RfcReadTableBindData &bind_data)
+    {
+        auto desc = bind_data.GetReadTableDescriptor();
+        if (desc->result_path != "/DATA" || !desc->HasParam("GET_SORTED")) {
+            return;
+        }
+        auto column = CountedColumn(bind_data);
+        auto type = bind_data.GetColumnType((unsigned int)column);
+        RfcWholeRowReader reader(bind_data);
+        reader.sorted = true;
+        reader.extended = (type.IsStringType() || type.GetTypeId() == RFCTYPE_BYTE) && RfcExtendedOutput::IsAvailable(*desc);
+        reader.fields.push_back({bind_data.GetRfcColumnNames()[column], type});
+        try {
+            reader.Fetch(0, 1, nullptr);
+        } catch (...) {
+            if (!bind_data.IsSortRefused()) {
+                throw;
+            }
+        }
     }
 
     std::string RfcWholeRowReader::KeyAt(RfcReadTableBindData &bind_data, idx_t row)
@@ -380,6 +411,9 @@ namespace duckdb
             try {
                 return Call(arg_list);
             } catch (std::exception &e) {
+                if (sorted && IsSortRefusedError(e.what())) {
+                    bind_data.SetSortRefused();
+                }
                 if (attempt + 1 >= max_attempts || bind_data.InLuw() || !IsRetryableRfcError(e.what())) {
                     throw;
                 }

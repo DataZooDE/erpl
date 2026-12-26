@@ -261,12 +261,12 @@ SELECT count(*), count(*) FILTER (WHERE VAL_A <> 'A' || K) FROM sap_read_table('
 statement error
 SELECT K, VAL_A FROM sap_read_table('ZERPL_NOKEYV', ROWSKIPS = 10, MAX_ROWS = 10);
 ----
-no key besides the client
+SAP cannot sort this view by its key, or it has none
 
 statement error
 SELECT K, VAL_A FROM sap_read_table('ZERPL_NOKEYV', WHOLE_ROWS = false);
 ----
-no key besides the client
+SAP cannot sort this view by its key, or it has none
 
 # one of SAP's own, without even the client
 query I
@@ -284,6 +284,153 @@ query I
 SELECT count(*) FROM sap_read_table('T000', ROWSKIPS = 1, MAX_ROWS = 1);
 ----
 1
+
+# --- views that have a key, and that SAP refuses to sort all the same --------------------
+
+# About every tenth view of a system: the ones whose fields are all key fields. These are SAP's.
+query II
+SELECT count(*), string_agg(WEEKDAY, '' ORDER BY WEEKDAY) FROM sap_read_table('IWEEKDAY');
+----
+7	1234567
+
+query I
+SELECT count(*) FROM (SELECT * FROM sap_read_table('IWEEKDAY')) WHERE WEEKDAY > '5';
+----
+2
+
+query I
+SELECT count(*) FROM (SELECT * FROM sap_read_table('IWEEKDAY', MAX_ROWS = 3));
+----
+3
+
+query I
+SELECT count(*) FROM (SELECT * FROM sap_read_table('IWEEKDAY', WHOLE_ROWS = true));
+----
+7
+
+# more than one page, with and without partitions: every row that SAP has, once
+statement ok
+CREATE TABLE sap_rows AS
+SELECT len(DATA) AS n FROM sap_rfc_invoke('RFC_READ_TABLE', {'QUERY_TABLE': 'TABDEV', 'FIELDS': [{'FIELDNAME': 'CONTFLAG'}]});
+
+query III
+SELECT (SELECT count(*) FROM sap_read_table('TABDEV')) = n,
+       (SELECT count(*) FROM (SELECT * FROM sap_read_table('TABDEV'))) = n,
+       (SELECT count(*) FROM (SELECT DISTINCT TABNAME, DEVCLASS FROM sap_read_table('TABDEV', PARTITIONS = 3))) = n
+FROM sap_rows;
+----
+true	true	true
+
+# 36 fields: the values of a row belong together, as in the table behind the view
+query II
+SELECT count(*) > 100, count(*) FILTER (WHERE (v.DOMNAME, v.HEADLEN, v.AS4USER, v.AS4DATE, v.AS4TIME)
+                                        IS DISTINCT FROM (t.DOMNAME, t.HEADLEN, t.AS4USER, t.AS4DATE, t.AS4TIME))
+FROM (SELECT * FROM sap_read_table('DD04VV', FILTER = 'ROLLNAME LIKE ''BU%''')) v
+JOIN sap_read_table('DD04L', FILTER = 'ROLLNAME LIKE ''BU%''') t USING (ROLLNAME, AS4LOCAL, AS4VERS);
+----
+true	0
+
+# texts in the key
+query I
+SELECT count(*) > 0 AND count(*) = count(TEMPLATE) FROM sap_read_table('BW4RESTRESCNTTYV');
+----
+true
+
+# a prepared statement finds out once
+statement ok
+PREPARE weekdays AS SELECT count(*) FROM (SELECT * FROM sap_read_table('IWEEKDAY')) WHERE WEEKDAY > $1;
+
+query I
+EXECUTE weekdays('5');
+----
+2
+
+query I
+EXECUTE weekdays('3');
+----
+4
+
+# in a transaction there is one SAP session, and the refused call must not cost it
+statement ok
+BEGIN TRANSACTION;
+
+query I
+SELECT count(*) FROM (SELECT * FROM sap_read_table('IWEEKDAY'));
+----
+7
+
+query I
+SELECT count(*) FROM (SELECT * FROM sap_read_table('IWEEKDAY', PARTITIONS = 2));
+----
+7
+
+statement ok
+COMMIT;
+
+# SAP says it in the language of the logon
+statement ok
+CREATE SECRET german (TYPE sap_rfc, ASHOST '${ERPL_SAP_ASHOST}', SYSNR '${ERPL_SAP_SYSNR}',
+                      CLIENT '${ERPL_SAP_CLIENT}', USER '${ERPL_SAP_USER}',
+                      PASSWD '${ERPL_SAP_PASSWORD}', LANG 'DE');
+
+query I
+SELECT count(*) FROM (SELECT * FROM sap_read_table('IWEEKDAY', SECRET = 'german'));
+----
+7
+
+statement error
+SELECT * FROM sap_read_table('IWEEKDAY', ROWSKIPS = 2, MAX_ROWS = 2, SECRET = 'german');
+----
+SAP cannot sort this view by its key, or it has none
+
+statement error
+SELECT * FROM sap_read_table('IWEEKDAY', WHOLE_ROWS = false);
+----
+SAP cannot sort this view by its key, or it has none
+
+statement error
+SELECT * FROM sap_read_table('IWEEKDAY', WHOLE_ROWS = false, PARTITIONS = 2);
+----
+SAP cannot sort this view by its key, or it has none
+
+# a wrong filter is still the filter's error
+statement error
+SELECT * FROM sap_read_table('IWEEKDAY', FILTER = 'NO_SUCH_FIELD = ''1''', PARTITIONS = 2);
+----
+NO_SUCH_FIELD
+
+# --- a text in the key ------------------------------------------------------------------
+
+# SAP leaves a text out of its fixed-width output without a word, so the other columns could
+# not be matched by the key, and not even counted.
+statement ok
+CREATE TABLE channels AS SELECT * FROM sap_read_table('AMC_CHANNEL');
+
+query I
+SELECT (SELECT count(*) FROM sap_read_table('AMC_CHANNEL')) = count(*) AND count(*) > 0 AND min(CHANNEL_ID) <> ''
+FROM channels;
+----
+true
+
+query I
+SELECT count(*) FROM (
+    (SELECT APPLICATION_ID, VERSION, SCOPE, MESSAGE_TYPE_ID FROM channels)
+    EXCEPT ALL
+    (SELECT APPLICATION_ID, VERSION, SCOPE, MESSAGE_TYPE_ID FROM sap_read_table('AMC_CHANNEL')));
+----
+0
+
+query I
+SELECT (SELECT count(*) FROM (SELECT DISTINCT * FROM sap_read_table('AMC_CHANNEL', PARTITIONS = 2))) = count(*) FROM channels;
+----
+true
+
+# a UTCLONG key cannot come with a text, so the text is read without it
+query I
+SELECT count(*) > 0 AND count(*) = count(INTERNAL_ERROR_TEXT)
+FROM sap_read_table('DDLOGSTATADM', COLUMNS = ['INTERNAL_ERROR_TEXT']);
+----
+true
 
 # --- the same result as the column reads, where these are right ------------------------
 
