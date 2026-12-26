@@ -6,7 +6,6 @@
 
 #include <codecvt>
 #include <locale>
-#include <fstream>
 #include <iostream>
 #include "datazoo_banner_duckdb.hpp"
 
@@ -106,6 +105,8 @@ extern const unsigned int erpl_ape_duckdb_extension_len;
 
 #endif
 
+// After the platform headers: it includes windows.h, which must see UNICODE.
+#include "embedded_file.hpp"
 
 // Deliberately outside namespace duckdb: the banner library is DuckDB-agnostic
 // (the same header serves erpl-adt and flapi).
@@ -130,11 +131,7 @@ namespace duckdb
 
     static void SaveToFile(const char* start, const char* end, const std::string& filename) 
     {
-        std::ofstream ofs(filename, std::ios::binary);
-        if (!ofs) {
-            throw std::runtime_error(StringUtil::Format("Failed to open file: %s", filename));
-        }
-        ofs.write(start, end - start);
+        erpl::WriteEmbeddedFile(filename, start, (size_t)(end - start));
     }
 
     static void LoadLibraryFromFile(const std::string &filename)
@@ -328,8 +325,12 @@ namespace duckdb
         LPVOID data = LockResource(res);
         DWORD data_size = SizeofResource(mod, res_info);
 
-        std::ofstream ofs(filename, std::ios::binary);
-        ofs.write(reinterpret_cast<const char*>(data), data_size);
+        try {
+            erpl::WriteEmbeddedFile(filename, reinterpret_cast<const char*>(data), data_size);
+        } catch (const std::exception& e) {
+            // Another process has the file loaded. It can still be used, so go on with it.
+            std::cerr << "Warning: " << e.what() << std::endl;
+        }
     }
 
     static void AddDuckDbExtensionPathToDllSearchPath() 
@@ -432,11 +433,7 @@ static std::string GetExtensionDir()
 
 static void SaveToFile(const char* start, const unsigned int len, const std::string& filename) 
 {
-    std::ofstream ofs(filename, std::ios::binary);
-    if (!ofs) {
-        throw std::runtime_error("Failed to open file: " + filename);
-    }
-    ofs.write(start, len);
+    erpl::WriteEmbeddedFile(filename, start, len);
 }
 
 static void LoadLibraryFromFile(const std::string &filename)

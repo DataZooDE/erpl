@@ -159,6 +159,11 @@ if ($pipInstallOk) {
             Write-Error "Double-connection regression test FAILED (exit code $LASTEXITCODE)"
             exit 1
         }
+        & python "$ProjDir\trampoline\test\python\test_two_processes.py" $ExtensionPath
+        if ($LASTEXITCODE -ne 0) {
+            Write-Error "Two-process regression test FAILED (exit code $LASTEXITCODE)"
+            exit 1
+        }
     } finally {
         $env:APPDATA = $PrevAppData
         Remove-Item $PySmokeAppData -Recurse -Force -ErrorAction SilentlyContinue

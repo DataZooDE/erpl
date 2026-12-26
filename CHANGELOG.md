@@ -41,6 +41,9 @@ without the SAP SDK.
 
 ### Fixed
 
+- **[trampoline]** **A second process that loads ERPL no longer crashes the first.** Every load wrote the
+  bundled SAP libraries over the files on disk, which other processes had mapped; they died with SIGSEGV or
+  SIGBUS, often only at exit. A file that is already right is now left alone, any other is replaced atomically.
 - **[rfc]** **`sap_rfc_invoke` calls the function module when the query executes, not when it binds** (#270).
   `PREPARE`, `DESCRIBE` and `EXPLAIN` no longer call SAP, and every `EXECUTE` of a prepared statement calls it
   exactly once and returns its own rows. Before, anything that bound without executing, or bound twice (a

@@ -243,6 +243,8 @@ elif command -v python3 &>/dev/null && python3 -m pip install --quiet --only-bin
     # regardless of whether HOME was changed (pip --user would install under $HOME/.local).
     PYTHONPATH="$PY_PKG_DIR" HOME="$SMOKE_HOME" \
         python3 "$PROJ_DIR/trampoline/test/python/test_double_load.py" "$EXTENSION_PATH"
+    PYTHONPATH="$PY_PKG_DIR" HOME="$SMOKE_HOME" \
+        python3 "$PROJ_DIR/trampoline/test/python/test_two_processes.py" "$EXTENSION_PATH"
 else
     echo "[smoke-test] WARNING: duckdb Python wheel not available for ${DUCKDB_PY_VERSION} — skipping Step 6"
 fi
