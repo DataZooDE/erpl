@@ -911,7 +911,7 @@ SELECT * FROM sap_bics_hierarchy('ZCOSTCENTER_H01', version='100', date_to='2025
 
 BICS queries use a stateful workflow: initialize a session, configure axes and filters, then fetch results.
 
-#### Step 1: `sap_bics_begin(cube_name [, id, return, variables, hierarchy_variables, variant, rows, columns, filters, display, totals, secret])`
+#### Step 1: `sap_bics_begin(cube_name [, id, return, variables, hierarchy_variables, variant, rows, columns, filters, display, totals, units, secret])`
 
 Initialize a BICS query session. `cube_name` may also be a BEx query technical
 name, which is resolved to its InfoProvider via `RSRREPDIR`.
@@ -929,6 +929,7 @@ name, which is resolved to its InfoProvider via `RSRREPDIR`.
 | `filters` | LIST\<VARCHAR\> | — | Characteristic **names** to take off the axes and make free, so they can be filtered with `sap_bics_filter`; it takes no member values |
 | `display` | VARCHAR | — | `'KEY'`, `'TEXT'` or `'BOTH'` for every characteristic on rows and columns, as `sap_bics_set_char_prop(..., 'DISPLAY', ...)` would set it for one |
 | `totals` | VARCHAR | — | `'SHOW'` or `'HIDE'` for every characteristic on rows and columns, as `sap_bics_set_char_prop(..., 'TOTALS', ...)` would set it for one |
+| `units` | VARCHAR | `'HIDE'` | `'SHOW'` adds the currency or unit of every value, with `return => 'RESULT'` only; see [the result's shape](#step-5-sap_bics_resultstate_id) |
 | `secret` | VARCHAR | — | Named secret |
 
 ```sql
@@ -1300,6 +1301,11 @@ member key or text, one `INTEGER` `<name>_HIER_LEVEL` column per row-axis elemen
 characteristic's attribute order; see `sap_bics_attributes`), then one `DOUBLE` column per
 column-axis tuple. A display attribute column whose name is already taken, for example by the
 same navigation attribute drilled down on the row axis, gets a `__2` suffix.
+
+With `units => 'SHOW'` (on `sap_bics_result`, or on `sap_bics_begin` with `return => 'RESULT'`) one `VARCHAR` column
+`<data column>__UNIT` per data column follows at the end: the currency or unit BW gives that value (`EUR`, `PC`). `*`
+marks a value that adds up different ones, which BW does without a message. A share of a total has `%`; a counter, a
+rank, a variance and a value without a unit have NULL; `?` is a unit that BW did not name.
 
 The column axis is read as tuples, one data column per tuple (BW's `E_N_COLUMNS`). With one
 element on the axis a column is named after its member (`0D_NW_NETV`); a cross-tab joins the

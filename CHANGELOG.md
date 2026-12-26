@@ -31,6 +31,8 @@ LOAD erpl;
   `totals => 'SHOW'|'HIDE'` apply to every characteristic on rows and columns, so one statement with
   `return => 'RESULT'` returns plain keys without result rows. Before, that took one `sap_bics_set_char_prop`
   per characteristic and property.
+- **[bics]** **`units => 'SHOW'` on `sap_bics_result` and `sap_bics_begin`** adds a column `<name>__UNIT` with the currency
+  or unit of each value, and `*` where BW added up different ones. Before, such a sum looked like any other.
 
 ### Changed
 
@@ -50,6 +52,8 @@ LOAD erpl;
   table of a BW DataStore object with non-cumulative key figures, some views), values of different rows ended up
   in one row, without an error. Such a read of two or more columns now fails and names the ways out: a filter
   that leaves one row per key, a single column, or ODP.
+- **[bics]** **A prepared `sap_bics_result` keeps its settings when the session was opened again.** The cell budget and
+  `erpl_bics_unapplied_conditions` went back to their defaults for that execution.
 
 ## v2026.12.17 — Consistent table reads, execute-time RFC calls, proto logon parity
 
