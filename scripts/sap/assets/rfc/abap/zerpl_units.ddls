@@ -1,0 +1,23 @@
+@AbapCatalog.sqlViewName: 'ZERPL_UNITSC'
+@AbapCatalog.compiler.compareFilter: true
+@AccessControl.authorizationCheck: #NOT_REQUIRED
+@EndUserText.label: 'erpl: amounts in EUR, USD and JPY'
+@Analytics.dataCategory: #CUBE
+define view ZERPL_UNITS as select from sflight {
+  @EndUserText.label: 'Carrier'
+  key carrid as Carrier,
+  key connid as FlightConnection,
+  key fldate as FlightDate,
+  @Semantics.currencyCode: true
+  currency as Currency,
+  @EndUserText.label: 'Price'
+  @DefaultAggregation: #SUM
+  @Semantics.amount.currencyCode: 'Currency'
+  price as Price,
+  @EndUserText.label: 'Flights'
+  @DefaultAggregation: #SUM
+  cast( 1 as abap.int4 ) as Flights,
+  @EndUserText.label: 'Flights not LH'
+  @DefaultAggregation: #SUM
+  cast( case carrid when 'LH' then 0 else 1 end as abap.int4 ) as OtherFlights
+}

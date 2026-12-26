@@ -1304,8 +1304,12 @@ same navigation attribute drilled down on the row axis, gets a `__2` suffix.
 
 With `units => 'SHOW'` (on `sap_bics_result`, or on `sap_bics_begin` with `return => 'RESULT'`) one `VARCHAR` column
 `<data column>__UNIT` per data column follows at the end: the currency or unit BW gives that value (`EUR`, `PC`). `*`
-marks a value that adds up different ones, which BW does without a message. A share of a total has `%`; a counter, a
-rank, a variance and a value without a unit have NULL; `?` is a unit that BW did not name.
+marks a value that adds up different ones, which BW does without a message. A percentage has `%`; a counter, a
+rank, a variance and a value without a unit have NULL; `?` is a unit that BW has no name for (EUR times EUR).
+
+An amount is in its currency, as BW shows it: 106136 JPY are `106136.0`. SAP's tables hold every amount with two
+decimals, so `sap_read_table` returns 1061.36 for it; multiply by `10 ^ (2 - decimals)` (table `TCURX`) to compare the
+two. A formula that divides by zero is NULL.
 
 The column axis is read as tuples, one data column per tuple (BW's `E_N_COLUMNS`). With one
 element on the axis a column is named after its member (`0D_NW_NETV`); a cross-tab joins the

@@ -52,6 +52,8 @@ LOAD erpl;
   table of a BW DataStore object with non-cumulative key figures, some views), values of different rows ended up
   in one row, without an error. Such a read of two or more columns now fails and names the ways out: a filter
   that leaves one row per key, a single column, or ODP.
+- **[bics]** **A formula of a BW query that divides by zero is NULL.** It was `0.0`, which BW sends along with the
+  mark that there is no value; BW's own front ends show `X`.
 - **[bics]** **A prepared `sap_bics_result` keeps its settings when the session was opened again.** The cell budget and
   `erpl_bics_unapplied_conditions` went back to their defaults for that execution.
 

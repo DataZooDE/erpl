@@ -1,0 +1,20 @@
+@AbapCatalog.sqlViewName: 'ZERPL_UNITSQ'
+@AbapCatalog.compiler.compareFilter: true
+@AccessControl.authorizationCheck: #NOT_REQUIRED
+@EndUserText.label: 'erpl: JPY amounts and a division by zero'
+@Analytics.query: true
+define view ZERPL_UNITS_Q as select from ZERPL_UNITS {
+  @AnalyticsDetails.query.axis: #ROWS
+  Carrier,
+  @AnalyticsDetails.query.axis: #FREE
+  Currency,
+  Price,
+  Flights,
+  OtherFlights,
+  @EndUserText.label: 'Per other'
+  @AnalyticsDetails.query.formula: '$projection.Flights / $projection.OtherFlights'
+  1 as PerOther,
+  @EndUserText.label: 'Price per flight'
+  @AnalyticsDetails.query.formula: '$projection.Price / $projection.Flights'
+  1 as PricePerFlight
+}
