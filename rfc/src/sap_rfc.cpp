@@ -36,6 +36,7 @@
 #include "erpl_tracing.hpp"
 #include <regex>
 #include "duckdb_compat.hpp"
+#include "sap_text.hpp"
 
 namespace duckdb
 {
@@ -473,7 +474,7 @@ namespace duckdb
     std::string NormalizeAndValidateReadTableFunctionName(const std::string &input)
     {
         auto fn = input;
-        StringUtil::Trim(fn);
+        erpl_text::Trim(fn);
         if (fn.empty()) {
             return "";
         }
@@ -663,7 +664,13 @@ namespace duckdb
         plan.function_name = desc.function_name;
         plan.delimiter = configured_delimiter;
 
-        if (rfc_type.IsStringType()) {
+        bool binary = rfc_type.GetTypeId() == RFCTYPE_BYTE;
+        if ((extended || binary) && RfcExtendedOutput::IsAvailable(desc)) {
+            // Before STRING below: next to the keys, a text needs the separator as well.
+            plan.use_et_data = true;
+            plan.data_path = "/ET_DATA";
+            plan.delimiter = RfcExtendedOutput::SEPARATOR;
+        } else if (rfc_type.IsStringType()) {
             if (!desc.supports_et_data || (desc.HasParam("USE_ET_DATA_4_RETURN") && !desc.supports_et_data_switch)) {
                 std::string col_info = col_name.empty() ? "" : StringUtil::Format(" column '%s'", SanitizeForErrorMessage(col_name));
                 std::string tbl_info = table_name.empty() ? "" : StringUtil::Format(" from table '%s'", SanitizeForErrorMessage(table_name));
@@ -676,13 +683,10 @@ namespace duckdb
             plan.use_et_data = true;
             plan.data_path = "/ET_DATA";
             if (plan.delimiter.empty()) {
-                plan.delimiter = kDefaultReadTableDelimiter;
+                plan.delimiter = RfcExtendedOutput::IsAvailable(desc) ? RfcExtendedOutput::SEPARATOR
+                                                                      : kDefaultReadTableDelimiter;
             }
-        } else if ((extended || rfc_type.GetTypeId() == RFCTYPE_BYTE) && RfcExtendedOutput::IsAvailable(desc)) {
-            plan.use_et_data = true;
-            plan.data_path = "/ET_DATA";
-            plan.delimiter = RfcExtendedOutput::SEPARATOR;
-        } else if (rfc_type.GetTypeId() == RFCTYPE_BYTE && desc.function_name == "RFC_READ_TABLE" &&
+        } else if (binary && desc.function_name == "RFC_READ_TABLE" &&
                    desc.result_path == "/DATA") {
             // Half a GUID looks like a value and joins like one; refuse it as the
             // STRING columns above are refused.
@@ -750,10 +754,11 @@ namespace duckdb
             case RFCTYPE_FLOAT:
                 // ' 1,4285714285714285E-01': always one digit before the decimal sign.
                 return StringUtil::Replace(cell, ",", ".");
+            case RFCTYPE_CHAR:
             case RFCTYPE_STRING: {
-                // As when the column is read alone, without a separator behind it.
+                // As in DATA, and as when a STRING is read alone.
                 auto text = cell;
-                StringUtil::RTrim(text);
+                erpl_text::RTrim(text);
                 return text;
             }
             default:
@@ -812,7 +817,7 @@ namespace duckdb
     {
         if (!IsExactNumber(type)) {
             auto text = cell;
-            StringUtil::RTrim(text);
+            erpl_text::RTrim(text);
             return text;
         }
         bool negative = false;
@@ -840,7 +845,7 @@ namespace duckdb
             case RFCTYPE_TIME:
             case RFCTYPE_BYTE:
                 text = cell;
-                StringUtil::RTrim(text);
+                erpl_text::RTrim(text);
                 break;
             default: {
                 if (!IsExactNumber(type)) {
@@ -2901,7 +2906,10 @@ namespace duckdb
                 data_path = plan.data_path;
                 read_table_function = plan.function_name;
                 read_table_delimiter = plan.delimiter;
-
+                // Read alone, an empty text comes back as just the separator.
+                owning_state_machine->empty_text =
+                    rfc_type.IsStringType() && use_et_data && RfcExtendedOutput::IsAvailable(*desc_snapshot)
+                        ? read_table_delimiter : std::string();
 
                 auto func = owning_state_machine->AcquireFunction(connection, read_table_function);
                 auto func_args = CreateFunctionArguments(*desc_snapshot, read_table_delimiter, use_et_data);
@@ -3243,7 +3251,7 @@ namespace duckdb
                 return std::string();
             }
             auto text = value.ToString();
-            StringUtil::Trim(text);
+            erpl_text::Trim(text);
             return text;
         };
 
@@ -3419,6 +3427,9 @@ namespace duckdb
             // it to the column's type, write into the output Vector.  No
             // whole-batch duckdb::Value materialisation (issue #69).
             auto wa_value = wa_type->ConvertRfcValueFromContainer(row_handle, wa_name);
+            if (!sm->empty_text.empty() && !wa_value.IsNull() && wa_value.ToString() == sm->empty_text) {
+                wa_value = Value("");
+            }
             current_column_output.SetValue(row_idx, ParseCsvValue(rfc_type, wa_value));
         }
         return row_idx;

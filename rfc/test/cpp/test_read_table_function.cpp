@@ -8,6 +8,7 @@
 #include "sap_connection.hpp"
 #include "erpl_rfc_extension.hpp"
 #include "duckdb/common/enums/on_create_conflict.hpp"
+#include "sap_text.hpp"
 
 using namespace duckdb;
 
@@ -514,6 +515,14 @@ TEST_CASE("PlanReadCall reads binary columns whole or not at all", "[erpl_rfc][r
 	REQUIRE(PlanReadCall(desc, char_type, "").use_et_data == false);
 	REQUIRE(PlanReadCall(desc, char_type, "", "", "", "", true).use_et_data == true);
 
+	// A text is read with the key next to it then, so it needs the same separator.
+	auto text_type = RfcType::FromTypeName("STRING", 0, 0);
+	REQUIRE(PlanReadCall(desc, text_type, "|", "", "", "", true).use_et_data);
+	REQUIRE(PlanReadCall(desc, text_type, "|", "", "", "", true).delimiter == RfcExtendedOutput::SEPARATOR);
+	REQUIRE(PlanReadCall(desc, text_type, "|").delimiter == "|");
+	// Alone, an empty text is just the separator: one that no text consists of.
+	REQUIRE(PlanReadCall(desc, text_type, "").delimiter == RfcExtendedOutput::SEPARATOR);
+
 	// A system without SAP Note 2246160: the value cannot be read, other columns can.
 	auto old_system = desc;
 	old_system.supports_et_data = false;
@@ -545,6 +554,13 @@ TEST_CASE("RfcExtendedOutput reads numbers in any SAP user's notation", "[erpl_r
 	REQUIRE(read("FLTP", 16, "-2.5000000000000000E-01") == "-0.25");
 	REQUIRE(read("CHAR", 10, "3.132,5") == "3.132,5");
 	REQUIRE(read("DATS", 8, "20251031") == "2025-10-31");
+
+	// Blanks behind a text go, as in the other output, and nothing else.
+	for (auto type_name : {"CHAR", "STRING"}) {
+		REQUIRE(read(type_name, 40, "pretra\xc5\xbeiva\xc4\x8d \n\n") == "pretra\xc5\xbeiva\xc4\x8d");
+		REQUIRE(read(type_name, 40, "\xe9\x8c\xaf\xe8\xaa\xa4") == "\xe9\x8c\xaf\xe8\xaa\xa4");
+		REQUIRE(read(type_name, 40, "  a b") == "  a b");
+	}
 
 	REQUIRE(RfcExtendedOutput::Carries(RfcType::FromTypeName("RAW", 16, 0)));
 	REQUIRE(RfcExtendedOutput::Carries(RfcType::FromTypeName("CURR", 13, 2)));
@@ -763,3 +779,18 @@ TEST_CASE("ReadTableFunctionDescriptor::Inspect validates connection", "[erpl_rf
 	REQUIRE_THROWS_AS(ReadTableFunctionDescriptor::Inspect(nullptr, "ANY_FUNC"), InvalidInputException);
 }
 
+// DuckDB 1.5's StringUtil::Trim takes every byte above 0x7F for a blank.
+TEST_CASE("Trimming a text removes blanks only", "[erpl_rfc][text]") {
+	auto trim = [](std::string text) { erpl_text::Trim(text); return text; };
+	auto rtrim = [](std::string text) { erpl_text::RTrim(text); return text; };
+	const std::string malmo = "Malm\xc3\xb6", oesterreich = "\xc3\x96sterreich", error = "\xe9\x8c\xaf\xe8\xaa\xa4";
+	for (auto &text : {malmo, oesterreich, error, std::string("a b"), std::string("")}) {
+		REQUIRE(trim(text) == text);
+		REQUIRE(rtrim(text) == text);
+		REQUIRE(trim(" \t" + text + " \r\n") == text);
+		REQUIRE(rtrim(text + " \v\f") == text);
+	}
+	REQUIRE(rtrim("  a") == "  a");
+	REQUIRE(trim(std::string("a\0\0", 3)) == "a");
+	REQUIRE(trim(" \n ").empty());
+}

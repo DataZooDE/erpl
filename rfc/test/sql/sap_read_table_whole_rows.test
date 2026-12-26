@@ -306,12 +306,12 @@ FROM differing('types_columns', 'types_rows');
 ----
 0
 
-# every type but RAW: its fixed-width output
+# every type but RAW: its fixed-width output, which has no room for the smallest integers
 statement ok
-CREATE TABLE types_columns2 AS SELECT * EXCLUDE (RW) FROM sap_read_table('ZERPL_TYPES_BV', WHOLE_ROWS = false);
+CREATE TABLE types_columns2 AS SELECT * EXCLUDE (RW) FROM sap_read_table('ZERPL_TYPES_BV', FILTER = 'ROW_ID <> ''NEG''', WHOLE_ROWS = false);
 
 statement ok
-CREATE TABLE types_rows2 AS SELECT * EXCLUDE (RW) FROM sap_read_table('ZERPL_TYPES_BV', WHOLE_ROWS = true);
+CREATE TABLE types_rows2 AS SELECT * EXCLUDE (RW) FROM sap_read_table('ZERPL_TYPES_BV', FILTER = 'ROW_ID <> ''NEG''', WHOLE_ROWS = true);
 
 query I
 FROM differing('types_columns2', 'types_rows2');
@@ -352,13 +352,38 @@ true	0
 
 # a CHAR column of more than 512 characters: DATA_BUFFER_EXCEEDED before
 statement ok
-CREATE TABLE wide_columns AS SELECT * FROM sap_read_table('DD08B', FILTER = 'STRUCOBJN LIKE ''A%''', WHOLE_ROWS = false);
+CREATE TABLE wide_columns AS SELECT * FROM sap_read_table('DDPARAMETERANNO', WHOLE_ROWS = false);
 
 statement ok
-CREATE TABLE wide_rows AS SELECT * FROM sap_read_table('DD08B', FILTER = 'STRUCOBJN LIKE ''A%''', WHOLE_ROWS = true);
+CREATE TABLE wide_rows AS SELECT * FROM sap_read_table('DDPARAMETERANNO', WHOLE_ROWS = true);
 
 query II
-SELECT (SELECT max(length(ON_SOURCE)) > 0 FROM wide_rows)::VARCHAR, rows_differing
+SELECT (SELECT max(length(VALUE)) > 0 FROM wide_rows)::VARCHAR, rows_differing
 FROM differing('wide_columns', 'wide_rows');
+----
+true	0
+
+# --- texts: empty ones, and ones that end in a letter above ASCII ----------------------
+
+# an empty STRING came back as '~', the separator of the call
+query II
+SELECT (count(*) FILTER (WHERE DEFAULT_VALUE = '') > 0)::VARCHAR, count(*) FILTER (WHERE DEFAULT_VALUE = '~')
+FROM sap_read_table('WDG_UR_PROPERTY');
+----
+true	0
+
+# UI texts in many languages, against what SAP itself returns
+statement ok
+CREATE TABLE ui_texts AS SELECT rtrim(TEXT) AS TEXT FROM sap_read_table('/UIF/LREPDTEXT', COLUMNS = ['TEXT']);
+
+statement ok
+CREATE TABLE ui_texts_sap AS SELECT rtrim(replace(LINE, chr(31), '')) AS TEXT FROM (
+    SELECT unnest(ET_DATA, recursive := true)
+    FROM sap_rfc_invoke('RFC_READ_TABLE', {'QUERY_TABLE': '/UIF/LREPDTEXT', 'FIELDS': [{'FIELDNAME': 'TEXT'}],
+                                           'DELIMITER': chr(31), 'USE_ET_DATA_4_RETURN': 'X'}));
+
+query II
+SELECT (SELECT count(*) > 0 FROM ui_texts WHERE regexp_matches(TEXT, '[^ -~]$'))::VARCHAR, rows_differing
+FROM differing('ui_texts', 'ui_texts_sap');
 ----
 true	0

@@ -736,6 +736,8 @@ namespace duckdb
 			// row, the column's own first, instead of offsets.
 			bool batch_extended = false;
 			idx_t batch_field_count = 0;
+			// What SAP writes for an empty text that is read alone; empty: nothing special.
+			std::string empty_text;
 			unsigned int value_offset = 0;
 			unsigned int value_length = 0;
 			std::vector<std::pair<unsigned int, unsigned int>> key_slices;

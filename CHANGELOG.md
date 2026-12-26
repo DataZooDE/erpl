@@ -58,6 +58,11 @@ LOAD erpl;
   `ORDER BY PRIMARY KEY`, even of one column. They are now read in a single call.
 - **[rfc]** **Reads with a `STRING` column, or one of more than 512 characters with the key, are matched by key** like
   all others, where SAP Note 2246160 is applied. They were put together by position.
+- **[rfc]** **`sap_read_table` reads `CHAR` columns of more than 512 characters.** They failed with
+  `DATA_BUFFER_EXCEEDED`.
+- **[rfc]** **An empty `STRING` is empty.** It came back as `~`, the separator erpl passes to `RFC_READ_TABLE`.
+- **[bics]** **Values that start or end in a letter above ASCII reach BW whole.** With DuckDB 1.5, a filter or variable
+  value `Malmö` was sent as `Malm`, and `Österreich` as `sterreich`. DuckDB 2.0 was not affected.
 - **[rfc]** **`sap_read_table` returns whole GUIDs.** `RFC_READ_TABLE`'s fixed-width output holds only half of a `RAW`
   value, so a `RAW(16)` column came back with 8 of its 16 bytes, and joins on it could match the wrong rows. Reads that
   involve a `RAW` column or key now use the function's second output (SAP Note 2246160), where rows are matched by the
