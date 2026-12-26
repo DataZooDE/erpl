@@ -71,7 +71,7 @@ LOAD erpl;
   for all the digits and the sign. Scans with such a column now use the function's second output (SAP Note 2246160).
   Next to a `DECFLOAT` or `UTCLONG` column, or without the note, these values still fail, now with a message that
   says so.
-- **[rfc]** **Negative numbers in a key are in numeric order.** `sap_read_table` put a batch into the order of the
+- **[rfc]** **Negative integer and packed (`DEC`) numbers in a key are in numeric order.** `sap_read_table` put a batch into the order of the
   keys' text, so -1 came before -10: with `MAX_ROWS` or `ROWSKIPS` a table with negative keys could return other
   rows than SAP's first or next ones.
 - **[rfc]** **`sap_read_table` reads `DATN` and `TIMN` columns**, as `DATE` and `TIME`. They failed with

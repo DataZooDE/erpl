@@ -206,3 +206,11 @@ SELECT N FROM sap_read_table('ZERPL_TYPES_DN', COLUMNS = ['N'], ROWSKIPS = 1, MA
 -1147483648
 -1000000000
 -999999999
+
+# The skipped row is in the same batch as the two returned ones: in the order of the keys' text,
+# -999999999 came before -1000000000, and the wrong one of them was skipped.
+query I
+SELECT N FROM sap_read_table('ZERPL_TYPES_DN', COLUMNS = ['N'], ROWSKIPS = 3, MAX_ROWS = 2) ORDER BY N;
+----
+-999999999
+0

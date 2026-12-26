@@ -875,6 +875,19 @@ TEST_CASE("the message for equal keys says when a number was only cut", "[erpl_r
 	RfcExtendedOutput::AppendKey(positive, int_type, "       42");
 	REQUIRE(RfcReadRowAlignment::DuplicateKeyMessage("T", positive).find("('42')") != std::string::npos);
 
+	auto dec_type = RfcType::FromTypeName("DEC", 15, 2);
+	std::string small;
+	RfcExtendedOutput::AppendKey(small, dec_type, "0.50-");
+	REQUIRE(RfcReadRowAlignment::DuplicateKeyMessage("T", small).find("('-0.50')") != std::string::npos);
+	// Only a key part that is nothing but the marker is a cut number: CHAR data can hold the byte.
+	REQUIRE(RfcReadRowAlignment::DuplicateKeyMessage("T", std::string("a\x01" "b\x1f")).find("same key") !=
+	        std::string::npos);
+	// Whole rows go on behind a key the column reads made: both have to order alike.
+	REQUIRE(RfcExtendedOutput::SortText(int_type, RfcExtendedOutput::KeyText(int_type, "10-")) ==
+	        RfcExtendedOutput::SortText(int_type, "10-"));
+	REQUIRE(RfcExtendedOutput::SortText(dec_type, RfcExtendedOutput::KeyText(dec_type, "0.50-")) ==
+	        RfcExtendedOutput::SortText(dec_type, "0.50-"));
+
 	std::string negative;
 	RfcExtendedOutput::AppendKey(negative, int_type, "     1050-");
 	REQUIRE(RfcReadRowAlignment::DuplicateKeyMessage("T", negative).find("-1050") != std::string::npos);

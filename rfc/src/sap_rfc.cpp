@@ -269,7 +269,9 @@ namespace duckdb
                     digits += text[i] == '.' ? '.' : (char)('0' + ('9' - text[i]));
                 }
                 auto first = digits.find_first_not_of('0');
-                text = "-" + (first == std::string::npos ? std::string("0") : digits.substr(first));
+                digits = first == std::string::npos ? std::string() : digits.substr(first);
+                // '0.50', not '.50'.
+                text = (digits.empty() || digits[0] == '.' ? "-0" : "-") + digits;
             } else if (text.size() >= NUMBER_KEY_WIDTH) {
                 auto first = text.find_first_not_of(' ');
                 text = first == std::string::npos ? text : text.substr(first);
@@ -281,7 +283,8 @@ namespace duckdb
 
     std::string RfcReadRowAlignment::DuplicateKeyMessage(const std::string &table_name, const std::string &key)
     {
-        if (key.find(CUT_KEY) != std::string::npos) {
+        auto parts = StringUtil::Split(key, '\x1f');
+        if (std::find(parts.begin(), parts.end(), std::string(1, CUT_KEY)) != parts.end()) {
             return StringUtil::Format(
                 "sap_read_table('%s'): a number in the key does not fit into RFC_READ_TABLE's fixed-width "
                 "output, so its rows cannot be told apart. Read the table without DECFLOAT and UTCLONG columns "
