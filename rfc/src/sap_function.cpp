@@ -1197,6 +1197,9 @@ RfcFieldDesc::RfcFieldDesc(const RFC_FIELD_DESC& sap_desc) : _desc_handle(sap_de
             {"CURR",        RFCTYPE_BCD},
             {"CUKY",        RFCTYPE_CHAR},
             {"DATS",        RFCTYPE_DATE},
+            // The newer date and time types; SAP delivers them as DATS / TIMS.
+            {"DATN",        RFCTYPE_DATE},
+            {"TIMN",        RFCTYPE_TIME},
             {"DEC",         RFCTYPE_BCD},
             // DECFLOAT16 / DECFLOAT34 variants (S/4HANA et al.):
             //   D16D / D34D — "DECFLOAT for date"

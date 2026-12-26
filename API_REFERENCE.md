@@ -2541,8 +2541,8 @@ shown in parentheses is the internal RFC-SDK type the ERPL scanners use.
 | XMLDATA | RFCTYPE_XMLDATA | VARCHAR | XML payload (text) |
 | RAW / LRAW | RFCTYPE_BYTE | BLOB | Fixed-length raw bytes (incl. RAW(16) UUIDs). See note below |
 | RAWSTRING / RSTR | RFCTYPE_XSTRING | BLOB | Variable-length raw bytes. See note below |
-| DATS | RFCTYPE_DATE | DATE | Format YYYYMMDD |
-| TIMS | RFCTYPE_TIME | TIME | Format HHMMSS |
+| DATS / DATN | RFCTYPE_DATE | DATE | Format YYYYMMDD; the initial value is NULL |
+| TIMS / TIMN | RFCTYPE_TIME | TIME | Format HHMMSS; 000000 is 00:00:00 |
 | UTCLONG / UTCL | RFCTYPE_UTCLONG | TIMESTAMP | UTC timestamp, microsecond precision |
 | UTCS | RFCTYPE_UTCSECOND | TIMESTAMP | UTC timestamp, second precision |
 | UTCM | RFCTYPE_UTCMINUTE | TIMESTAMP | UTC timestamp, minute precision |

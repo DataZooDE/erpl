@@ -147,7 +147,7 @@ of amounts.
 | INT1 / INT2 / INT4 / INT8 | TINYINT / SMALLINT / BIGINT / BIGINT | |
 | DEC, CURR, QUAN | DECIMAL(p, s) | precision capped at 38 |
 | FLTP | DOUBLE | |
-| DATS / TIMS | DATE / TIME | the initial value (`00000000` / `000000`) becomes NULL |
+| DATS, DATN / TIMS, TIMN | DATE / TIME | the initial date `00000000` becomes NULL; the initial time `000000` is 00:00:00 |
 | UTCLONG, UTCS, UTCM | TIMESTAMP | |
 | STRING, SSTR, LCHR | VARCHAR | needs `ET_DATA` (gotcha 4) |
 | RAW, LRAW, RAWSTRING | BLOB | decoded from RFC_READ_TABLE's hex; e.g. RAW(16) UUIDs |

@@ -71,6 +71,8 @@ LOAD erpl;
   for all the digits and the sign. Scans with such a column now use the function's second output (SAP Note 2246160).
   Next to a `DECFLOAT` or `UTCLONG` column, or without the note, these values still fail, now with a message that
   says so.
+- **[rfc]** **`sap_read_table` reads `DATN` and `TIMN` columns**, as `DATE` and `TIME`. They failed with
+  "Unsupported SAP data type".
 - **[rfc]** **`sap_read_table` returns whole GUIDs.** `RFC_READ_TABLE`'s fixed-width output holds only half of a `RAW`
   value, so a `RAW(16)` column came back with 8 of its 16 bytes, and joins on it could match the wrong rows. Reads that
   involve a `RAW` column or key now use the function's second output (SAP Note 2246160), where rows are matched by the
