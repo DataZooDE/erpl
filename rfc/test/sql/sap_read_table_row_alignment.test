@@ -34,10 +34,21 @@ CREATE SECRET abap_trial (TYPE sap_rfc, ASHOST '${ERPL_SAP_ASHOST}', SYSNR '${ER
 # --- the reader really disagrees: VAL_B alone comes back reversed per page ----------
 
 query T
+SELECT trim(WA) FROM (
+    SELECT unnest(DATA, recursive := true)
+    FROM sap_rfc_invoke('Z_ERPL_READ_TABLE_SHUFFLED',
+                        {'QUERY_TABLE': 'ZERPL_ALIGN', 'FIELDS': [{'FIELDNAME': 'VAL_B'}], 'GET_SORTED': 'X',
+                         'ROWCOUNT': 2048::INTEGER}))
+LIMIT 1;
+----
+B002048
+
+# a single column is put into key order like the others
+query T
 SELECT VAL_B FROM sap_read_table('ZERPL_ALIGN', COLUMNS = ['VAL_B'],
                                  read_table_function = 'Z_ERPL_READ_TABLE_SHUFFLED') LIMIT 1;
 ----
-B002048
+B000001
 
 # --- several columns: every row is one SAP row ---------------------------------------
 

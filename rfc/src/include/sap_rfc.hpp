@@ -148,6 +148,14 @@ namespace duckdb
 	// batch is put into key order, and every output chunk must carry the same keys in
 	// every column before it is emitted. A disagreement fails the scan; it never
 	// stitches values of different rows together.
+	//
+	// All of this needs the key to identify a row. The DDIC key does not always: BW
+	// declares one for the active table of some DataStore objects (non-cumulative key
+	// figures) without enforcing it, and a view can declare any field a key. Two rows
+	// with the same key can come back in a different order in every call, and equal keys
+	// cannot show it. That is wrong for a single column too: a page that ends between
+	// the two loses one and repeats the other. So a repeated key ends the column reads,
+	// and the rows are read whole instead (RfcWholeRowReader), or the scan fails.
 	struct RfcReadRowAlignment {
 		// The permutation that puts `keys` into ascending order (stable). The identity
 		// -- and no sort -- when they already are, which is the GET_SORTED case.
@@ -155,12 +163,30 @@ namespace duckdb
 		// Index of the first row whose key differs, or DConstants::INVALID_INDEX when the
 		// two sequences are identical (sizes included).
 		static idx_t FirstMismatch(const std::vector<std::string> &a, const std::vector<std::string> &b);
+		// The first position in `order` (as KeyOrder returns it) whose key repeats the one
+		// before it, or DConstants::INVALID_INDEX when every key is there once.
+		static idx_t FirstDuplicate(const std::vector<std::string> &keys, const std::vector<unsigned int> &order);
+		// The error a scan raises when the key does not identify a row.
+		static std::string DuplicateKeyMessage(const std::string &table_name, const std::string &key);
 		// The error a scan raises when its column reads disagree.
 		static std::string MismatchMessage(const std::string &table_name, idx_t row,
 		                                   const std::string &key_a, const std::string &key_b);
 		static std::string CardinalityMessage(const std::string &table_name, unsigned int rows_a,
 		                                      unsigned int rows_b);
+		// The most characters a row of DATA has.
+		static constexpr unsigned int MAX_DATA_WIDTH = 512;
 	};
+
+	// Where the reader put each of `names` in its fixed-width result row: offset and length
+	// in characters, as FIELDS of the executed call reports them.
+	std::vector<std::pair<unsigned int, unsigned int>> ReadFieldSlices(RfcInvocation &invocation,
+	                                                                   const std::vector<std::string> &names,
+	                                                                   const std::string &table_name);
+	// Whether a failed call is worth another attempt: the connection was lost.
+	bool IsRetryableRfcError(const std::string &error_message);
+	// Whether SAP refused to sort a view by its key (GET_SORTED). ABAP's ORDER BY PRIMARY KEY
+	// has rules a view's key need not follow, and a view without a key never does.
+	bool IsSortRefusedError(const std::string &error_message);
 
 	std::string SanitizeForErrorMessage(const std::string &input, size_t max_len = 32);
 	void ValidateReadTableFunctionName(const std::string &name);
@@ -219,13 +245,50 @@ namespace duckdb
 		bool use_et_data = false;
 	};
 
+	// RFC_READ_TABLE's second output, ET_DATA (USE_ET_DATA_4_RETURN, SAP Note 2246160).
+	//
+	// DATA is one fixed-width line per row and gives RAW(n) only n characters, half of
+	// its 2n hex digits: a GUID arrives as its first 8 bytes. That is a wrong value, and
+	// as a key it no longer tells rows apart. ET_DATA carries every byte. Its rows are
+	// joined by a separator instead of padded, and numbers follow the SAP user's
+	// notation (3132 is '3.132'), so it is used only where DATA cannot carry the row:
+	// RAW and STRING fields, and rows of more than 512 characters.
+	struct RfcExtendedOutput {
+		// Joins the fields of a row. A control character, because CHAR data can hold any
+		// printable one; ReadTable's configured delimiter is for the reader's DATA.
+		static constexpr const char *SEPARATOR = "\x1f";
+		// Whether this reader has the switch. Readers whose only output is ET_DATA or a
+		// TBLOUTxxxx have none and are read as before.
+		static bool IsAvailable(const ReadTableFunctionDescriptor &desc);
+		// Whether a cell of this type can be read back from ET_DATA whatever notation the
+		// SAP user has. Not DECFLOAT ('1.234' is 1234 or 1.234) nor UTCLONG (date format).
+		static bool Carries(const RfcType &type);
+		// The cell as DATA would spell it, for ConvertCsvValue.
+		static std::string CellText(const RfcType &type, const std::string &cell);
+		// The cell as part of a row's key: numbers in numeric order.
+		static std::string KeyText(const RfcType &type, const std::string &cell);
+		// The cell so that text order is the order SAP sorts by, negative numbers included,
+		// and so that DATA's and ET_DATA's spelling of a value are the same.
+		static std::string SortText(const RfcType &type, const std::string &cell);
+		// The cell as an ABAP literal for OPTIONS; empty when no filter can name it.
+		static std::string FilterLiteral(const RfcType &type, const std::string &cell);
+		// Splits a row into exactly `field_count` cells; false when it has more or fewer.
+		// With `first_takes_rest`, separators there are too many of belong to the first cell.
+		static bool Split(const std::string &row, idx_t field_count, std::vector<std::string> &cells,
+		                  bool first_takes_rest = false);
+		// The error when it cannot be split.
+		static std::string SeparatorMessage(const std::string &table_name);
+	};
+
+	// `extended`: this scan reads every column through RfcExtendedOutput.
 	ReadCallPlan PlanReadCall(
 		const ReadTableFunctionDescriptor &desc,
 		const RfcType &rfc_type,
 		const std::string &configured_delimiter,
 		const std::string &col_name = "",
 		const std::string &table_name = "",
-		const std::string &function_source = "");
+		const std::string &function_source = "",
+		bool extended = false);
 
 	class RfcReadTableBindData : public TableFunctionData
     {
@@ -261,6 +324,12 @@ namespace duckdb
 			// them (see RfcReadRowAlignment and ActivateColumns): all or none of the columns.
 			bool AlignsRows() const { return align_rows; }
 			const std::vector<std::string> &GetAlignKeyFields() const { return align_key_fields; }
+			const std::vector<RfcType> &GetAlignKeyTypes() const { return align_key_types; }
+			// The key fields' summed width plus one delimiter each.
+			unsigned int GetAlignKeyWidth() const { return align_key_width; }
+			unsigned int GetColumnWidth(unsigned int column_idx) const { return column_widths[column_idx]; }
+			// Whether this execution reads all its columns through RfcExtendedOutput.
+			bool ReadsExtended() const { return extended_rows; }
 			// Fails the scan if the active, key-aligned machines' last chunks do not
 			// carry the same keys in the same order.
 			void VerifyRowAlignment(std::vector<RfcReadColumnStateMachine> &machines);
@@ -351,9 +420,12 @@ namespace duckdb
 			// The table's key fields without the client, and their summed width plus one
 			// delimiter each. Empty: the table has no key and rows cannot be aligned.
 			std::vector<std::string> align_key_fields;
+			std::vector<RfcType> align_key_types;
 			unsigned int align_key_width = 0;
-			// Per execution (ActivateColumns): two or more data columns are read.
+			// Per execution (ActivateColumns): every column read carries the key.
 			bool align_rows = false;
+			// Per execution: the aligned rows need RfcExtendedOutput.
+			bool extended_rows = false;
 			// Columns whose DDIC type is CLNT.  RFC_READ_TABLE's OPTIONS parser rejects
 			// any clause naming the client field, so these are never pushed.
 			std::set<std::string> client_columns;
@@ -366,6 +438,7 @@ namespace duckdb
 			// execution from init-global; ReleasePersistentSlot() returns a slot when
 			// its connection is dropped.
 			std::atomic<unsigned int> persistent_slots_used{0};
+			std::atomic<bool> sort_refused{false};
 			// Filters that could not be translated into OPTIONS, keyed by projected
 			// column index.  Copied because the TableFilterSet belongs to the plan.
 			std::vector<std::pair<idx_t, duckdb::unique_ptr<TableFilter>>> residual_filters;
@@ -450,6 +523,14 @@ namespace duckdb
 			// any worker runs.  Step() does the same for the unpartitioned path.
 			void ResolveEffectiveMaxBatchSize();
 			unsigned int GetLimit() const { return limit; }
+			// Whether to read whole rows (RfcWholeRowReader) instead of columns; unset: only
+			// where the column reads cannot be put together.
+			void SetWholeRows(std::optional<bool> n) { whole_rows = n; }
+			std::optional<bool> GetWholeRows() const { return whole_rows; }
+			// SAP refused to sort this view, so it can only be read in one call. Stays set:
+			// the view is the same in the next execution.
+			void SetSortRefused() { sort_refused = true; }
+			bool IsSortRefused() const { return sort_refused; }
 			void SetRowSkips(unsigned int n);
 			unsigned int GetRowSkips() const { return rowskips; }
 			unsigned int EffectiveFetchSize() const {
@@ -457,6 +538,7 @@ namespace duckdb
 			}
 		private:
 			unsigned int rowskips = 0;
+			std::optional<bool> whole_rows;
     };
 
 	enum class ReadTableStates {
@@ -494,6 +576,14 @@ namespace duckdb
 			// rows the last step emitted (empty when not aligned).
 			bool IsRowAligned() const { return batch_aligned; }
 			const std::vector<std::string> &GetChunkKeys() const { return chunk_keys; }
+			// Whether the last step failed because the key does not identify a row.
+			bool HasRepeatedKey() const { return repeated_key; }
+			// The rows read from SAP so far: from and up to (not including) which one, and the
+			// keys of the first and the last. Empty when unknown.
+			idx_t FirstRow() const { return window_offset; }
+			idx_t EndRow() const { return window_offset + fetched_rows; }
+			std::string FirstKey() const { return has_last_key ? first_key : std::string(); }
+			std::string LastKey() const { return has_last_key ? last_key : std::string(); }
 			unsigned int GetBatchCount();
 			unsigned int GetDesiredBatchSize();
 			std::string ToString();
@@ -650,12 +740,24 @@ namespace duckdb
 			// offsets the reader reported in FIELDS (in characters); batch_order puts the
 			// batch into key order and chunk_keys holds the keys of the rows emitted last.
 			bool batch_aligned = false;
+			// The aligned batch came through RfcExtendedOutput: `batch_field_count` cells per
+			// row, the column's own first, instead of offsets.
+			bool batch_extended = false;
+			idx_t batch_field_count = 0;
+			// What SAP writes for an empty text that is read alone; empty: nothing special.
+			std::string empty_text;
 			unsigned int value_offset = 0;
 			unsigned int value_length = 0;
 			std::vector<std::pair<unsigned int, unsigned int>> key_slices;
 			std::vector<std::string> batch_keys;
 			std::vector<unsigned int> batch_order;
 			std::vector<std::string> chunk_keys;
+			// The lowest key of the scan or window and the highest one so far, to notice a
+			// key that repeats across a batch or window boundary. Valid when has_last_key.
+			std::string first_key;
+			std::string last_key;
+			bool has_last_key = false;
+			bool repeated_key = false;
 
 			std::mutex thread_lock;
 	};
@@ -708,6 +810,11 @@ namespace duckdb
 			// /TBLOUTxxxx size-bucket fallback used by /SAPDS RFC_READ_TABLE2.
 			unsigned int ResolveResultTable(std::shared_ptr<RfcInvocation> invocation, std::string data_path);
 			void ResolveRowAlignment(RFC_FUNCTION_HANDLE fh, unsigned int rows);
+			// Fill batch_keys from fixed-width rows / from RfcExtendedOutput rows. The former
+			// returns whether SAP cut a RAW key field.
+			bool ReadFixedWidthKeys(RFC_FUNCTION_HANDLE fh, unsigned int rows);
+			void ReadExtendedKeys(unsigned int rows);
+			std::vector<std::string> ReadExtendedRow(unsigned int row_number);
 
 			unsigned int LoadNextBatchToDuckDBColumn();
 			Value ParseCsvValue(const RfcType &rfc_type, const Value &orig) const;

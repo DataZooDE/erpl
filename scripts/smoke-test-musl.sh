@@ -49,10 +49,12 @@ echo ""
 # Run the test inside alpine to get a musl-compatible Python duckdb wheel.
 # The extension directory is mounted read-only at /ext.
 TEST_DOUBLE_LOAD="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/trampoline/test/python/test_double_load.py"
+TEST_TWO_PROCESSES="$(dirname "$TEST_DOUBLE_LOAD")/test_two_processes.py"
 
 docker run --rm \
     -v "${EXT_DIR}:/ext:ro" \
     -v "${TEST_DOUBLE_LOAD}:/test_double_load.py:ro" \
+    -v "${TEST_TWO_PROCESSES}:/test_two_processes.py:ro" \
     -e DUCKDB_VERSION="$DUCKDB_VERSION" \
     -e EXT_FILE="$EXT_FILE" \
     alpine:3 /bin/sh -c '
@@ -95,6 +97,7 @@ PYEOF
 
 echo "[smoke-test] Step 5/5: Double-connection load regression test (issue #52)..."
 python3 /test_double_load.py "/ext/${EXT_FILE}"
+python3 /test_two_processes.py "/ext/${EXT_FILE}"
 '
 
 echo ""

@@ -24,6 +24,12 @@ struct RfcReadTableRowSkipsTestAccess {
 		bind.align_rows = false;
 	}
 
+	static void AlignByKey(RfcReadTableBindData &bind) {
+		bind.align_key_fields = {"TABNAME"};
+		bind.align_key_types = {RfcType::FromTypeName("CHAR", 10, 0)};
+		bind.align_rows = true;
+	}
+
 	static std::vector<Value> BuildArgsWithContext(ClientContext &context,
 	                                               RfcReadColumnStateMachine &sm,
 	                                               const ReadTableFunctionDescriptor &desc,
@@ -384,6 +390,35 @@ TEST_CASE("CreateFunctionArguments sends aligned ROWSKIPS > 0 and ROWCOUNT to th
 		REQUIRE(sent_skip == 100);
 		REQUIRE(sent_count == 10);
 		REQUIRE((sent_skip % sent_count) == 0);
+	}
+
+	SECTION("a MAX_ROWS read that carries the key sees the row behind the last one") {
+		RfcReadTableRowSkipsTestAccess::AlignByKey(bind_data);
+		RfcReadColumnStateMachine sm(&bind_data, 0, 10);
+		// The first batch of a serial scan: its size is not pinned.
+		auto args = RfcReadTableRowSkipsTestAccess::BuildArgsWithContext(*con.context, sm, desc);
+		REQUIRE(FindInt32Arg(args, "ROWSKIPS") == 0);
+		REQUIRE(FindInt32Arg(args, "ROWCOUNT") == 11);
+
+		// 11 rows from SAP, 10 returned, and the scan is over.
+		sm.ApplyExtractedBatch(11, 11);
+		REQUIRE(sm.EndRow() == 11);
+		idx_t start = 0, end = 0;
+		REQUIRE(sm.NextEmitRange(start, end));
+		REQUIRE(end - start == 10);
+		sm.AdvanceEmittedChunk(10);
+		REQUIRE(sm.Finished());
+
+		// Elsewhere SAP would refuse the extra row: ROWSKIPS has to be a multiple.
+		RfcReadColumnStateMachine later(&bind_data, 0, 10);
+		later.SetWindow(100, 10, 10, 0, true);
+		args = RfcReadTableRowSkipsTestAccess::BuildArgsWithContext(*con.context, later, desc);
+		REQUIRE(FindInt32Arg(args, "ROWCOUNT") == 10);
+		// And a window's size is pinned.
+		RfcReadColumnStateMachine window(&bind_data, 0, 10);
+		window.SetWindow(0, 10, 10);
+		args = RfcReadTableRowSkipsTestAccess::BuildArgsWithContext(*con.context, window, desc);
+		REQUIRE(FindInt32Arg(args, "ROWCOUNT") == 10);
 	}
 
 	SECTION("ROWSKIPS=105, MAX_ROWS=10 sends aligned calls (100, 10) then (110, 5)") {

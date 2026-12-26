@@ -4,6 +4,7 @@
 #include "sap_rfc_api.hpp"
 
 #include "erpl_tracing.hpp"
+#include "sap_text.hpp"
 
 #include <cstdlib>
 #include <mutex>
@@ -68,7 +69,7 @@ string LastLibraryError() {
 		LocalFree(buffer);
 	}
 	// StringUtil::Trim mutates in place and returns void.
-	StringUtil::Trim(message);
+	erpl_text::Trim(message);
 	return message;
 #else
 	const char *error = dlerror();
@@ -308,7 +309,7 @@ bool g_backend_resolved = false;
 
 RfcBackend ParseBackendName(const string &name) {
 	auto normalized = StringUtil::Lower(name);
-	StringUtil::Trim(normalized);
+	erpl_text::Trim(normalized);
 	if (normalized == "nwrfc" || normalized == "sdk") {
 		return RfcBackend::NWRFC;
 	}

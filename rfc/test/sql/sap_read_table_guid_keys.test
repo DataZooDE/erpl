@@ -1,0 +1,135 @@
+# name: test/sql/sap_read_table_guid_keys.test
+# description: binary columns and keys (GUIDs) arrive whole, and rows with such a key are matched by the whole key
+# group: [rfc]
+
+# RFC_READ_TABLE's DATA gives RAW(n) only n characters, half of its 2n hex digits. A GUID
+# came back as its first 8 bytes: a wrong value, and as a key one that repeats although
+# the real one does not. Reads that involve a RAW column or key use ET_DATA instead. It
+# has the bytes, but spells numbers in the SAP user's notation (3132 is '3.132').
+#
+# KTD_W_CONTENT ships with ABAP and is keyed by NAME, VERSION, LANGU and COMPONENT_UUID;
+# most of its keys differ only in the second half of the UUID.
+# ZERPL_TYPES_BV: scripts/sap/provision.d/26-types-boundary.sh.
+
+require erpl_rfc
+
+require-env ERPL_SAP_ASHOST
+
+require-env ERPL_SAP_SYSNR
+
+require-env ERPL_SAP_USER
+
+require-env ERPL_SAP_PASSWORD
+
+require-env ERPL_SAP_CLIENT
+
+require-env ERPL_SAP_LANG
+
+statement ok
+CREATE SECRET abap_trial (TYPE sap_rfc, ASHOST '${ERPL_SAP_ASHOST}', SYSNR '${ERPL_SAP_SYSNR}',
+                          CLIENT '${ERPL_SAP_CLIENT}', USER '${ERPL_SAP_USER}',
+                          PASSWD '${ERPL_SAP_PASSWORD}', LANG '${ERPL_SAP_LANG}');
+
+# --- the truth: whole rows from one call ---------------------------------------------
+
+statement ok
+CREATE TABLE sap AS
+SELECT c[1] AS NAME, c[2] AS VERSION, c[3] AS LANGU, unhex(c[4]) AS COMPONENT_UUID
+FROM (SELECT string_split(LINE, chr(31)) AS c
+      FROM (SELECT unnest(ET_DATA, recursive := true)
+            FROM sap_rfc_invoke('RFC_READ_TABLE', {
+                'QUERY_TABLE': 'KTD_W_CONTENT', 'DELIMITER': chr(31), 'USE_ET_DATA_4_RETURN': 'X',
+                'FIELDS': [{'FIELDNAME': 'NAME'}, {'FIELDNAME': 'VERSION'}, {'FIELDNAME': 'LANGU'},
+                           {'FIELDNAME': 'COMPONENT_UUID'}]})));
+
+# the fixture is what this test needs: keys that only the second half tells apart
+query II
+SELECT count(*) > 1000 AND count(DISTINCT (NAME, VERSION, LANGU, COMPONENT_UUID)) = count(*),
+       count(DISTINCT (NAME, VERSION, LANGU, COMPONENT_UUID[1:8])) < count(*)
+FROM sap;
+----
+true	true
+
+# --- GUID key ------------------------------------------------------------------------
+
+query I
+SELECT count(*) FROM (
+    (SELECT NAME, VERSION, LANGU, COMPONENT_UUID FROM sap_read_table('KTD_W_CONTENT') EXCEPT ALL FROM sap)
+    UNION ALL
+    (FROM sap EXCEPT ALL SELECT NAME, VERSION, LANGU, COMPONENT_UUID FROM sap_read_table('KTD_W_CONTENT')));
+----
+0
+
+# in small batches, and split into row ranges
+query I
+SELECT count(*) FROM (
+    (SELECT NAME, VERSION, LANGU, COMPONENT_UUID FROM sap_read_table('KTD_W_CONTENT', fetch_size = 4096)
+     EXCEPT ALL FROM sap)
+    UNION ALL
+    (FROM sap EXCEPT ALL
+     SELECT NAME, VERSION, LANGU, COMPONENT_UUID FROM sap_read_table('KTD_W_CONTENT', PARTITIONS = 3)));
+----
+0
+
+# without the GUID in the output it is still the key the rows are matched by
+query I
+SELECT count(*) = (SELECT count(*) FROM sap) FROM (SELECT NAME, LANGU FROM sap_read_table('KTD_W_CONTENT'));
+----
+true
+
+# a single column, and none
+query II
+SELECT count(DISTINCT COMPONENT_UUID) = (SELECT count(DISTINCT COMPONENT_UUID) FROM sap),
+       min(octet_length(COMPONENT_UUID))
+FROM sap_read_table('KTD_W_CONTENT', COLUMNS = ['COMPONENT_UUID']);
+----
+true	16
+
+query I
+SELECT count(*) = (SELECT count(*) FROM sap) FROM sap_read_table('KTD_W_CONTENT');
+----
+true
+
+# --- a GUID column next to every type: the numbers are SAP's, whatever its notation ---
+
+statement ok
+CREATE TABLE rt AS SELECT * FROM sap_read_table('ZERPL_TYPES_BV',
+    COLUMNS = ['ROW_ID', 'RW', 'I1', 'I2', 'I4', 'I8', 'FL', 'P4_1', 'P5_5', 'P31_14', 'C16_2', 'Q14_3',
+               'WAERS', 'N10', 'CH10', 'LG', 'DT', 'TM']);
+
+# integers at both ends, which DATA cuts to '*768-'
+query TIIIIT
+SELECT ROW_ID, I1, I2, I4, I8, hex(RW) FROM rt WHERE ROW_ID IN ('MAX', 'NEG', 'SMALL') ORDER BY ROW_ID;
+----
+MAX	255	32767	2147483647	9223372036854775807	FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF
+NEG	0	-32768	-2147483648	-9223372036854775808	00000000000000000000000000000000
+SMALL	1	1	1	1	00000000000000000000000000000001
+
+# all 17 digits of a FLTP
+query II
+SELECT count(*) FILTER (WHERE ROW_ID = 'MAX' AND FL = 1.7976931348623157e308),
+       count(*) FILTER (WHERE ROW_ID = 'NEG' AND FL = -1.7976931348623157e308)
+FROM rt;
+----
+1	1
+
+# everything else is what a read without the GUID returns
+query I
+SELECT count(*) FROM (
+    (SELECT ROW_ID, I1, P4_1, P5_5, P31_14, C16_2, Q14_3, WAERS, N10, CH10, LG, DT, TM FROM rt
+     EXCEPT ALL
+     SELECT ROW_ID, I1, P4_1, P5_5, P31_14, C16_2, Q14_3, WAERS, N10, CH10, LG, DT, TM FROM sap_read_table('ZERPL_TYPES_BV'))
+    UNION ALL
+    (SELECT ROW_ID, I1, P4_1, P5_5, P31_14, C16_2, Q14_3, WAERS, N10, CH10, LG, DT, TM FROM sap_read_table('ZERPL_TYPES_BV')
+     EXCEPT ALL
+     SELECT ROW_ID, I1, P4_1, P5_5, P31_14, C16_2, Q14_3, WAERS, N10, CH10, LG, DT, TM FROM rt));
+----
+0
+
+# DECFLOAT and UTCLONG are read as before; the GUID beside them is whole all the same
+query TT
+SELECT ROW_ID, hex(RW) FROM (SELECT ROW_ID, RW, DF16, UT FROM sap_read_table('ZERPL_TYPES_BV'))
+WHERE ROW_ID IN ('MAX', 'SMALL') AND DF16 IS NOT NULL ORDER BY ROW_ID;
+----
+MAX	FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF
+SMALL	00000000000000000000000000000001

@@ -3,6 +3,7 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/parser/parsed_data/create_pragma_function_info.hpp"
+#include "sap_text.hpp"
 
 #include <openssl/evp.h>
 
@@ -14,17 +15,17 @@ namespace duckdb {
 namespace {
 
 std::string NormalizeLower(std::string value) {
-	StringUtil::Trim(value);
+	erpl_text::Trim(value);
 	return StringUtil::Lower(value);
 }
 
 std::string NormalizeUpper(std::string value) {
-	StringUtil::Trim(value);
+	erpl_text::Trim(value);
 	return StringUtil::Upper(value);
 }
 
 std::string NormalizeTrim(std::string value) {
-	StringUtil::Trim(value);
+	erpl_text::Trim(value);
 	return value;
 }
 

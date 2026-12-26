@@ -16,10 +16,11 @@
 #              DECFLOAT is DOUBLE and an initial TIMS is 00:00:00 (decided with #255).
 #
 #              Not asserted on the read path: what RFC_READ_TABLE itself renders lossily
-#              into its fixed-width text (INT2/4/8 minima become '*768-', RAW(n) is cut to
-#              n hex characters, FLTP to nine digits, DECFLOAT rounded). Those are limits of
-#              SAP's function module, pinned below where they fail loudly; the invoke path
-#              carries them exactly and is asserted in full.
+#              into its fixed-width text (INT2/4/8 minima become '*768-', FLTP is cut to nine
+#              digits, DECFLOAT rounded). Those are limits of SAP's function module, pinned
+#              below where they fail loudly; the invoke path carries them exactly and is
+#              asserted in full. Reads with a RAW column use another output, see
+#              sap_read_table_guid_keys.test.
 # group: [rfc]
 
 require erpl_rfc

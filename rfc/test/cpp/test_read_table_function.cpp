@@ -8,6 +8,7 @@
 #include "sap_connection.hpp"
 #include "erpl_rfc_extension.hpp"
 #include "duckdb/common/enums/on_create_conflict.hpp"
+#include "sap_text.hpp"
 
 using namespace duckdb;
 
@@ -493,6 +494,159 @@ TEST_CASE("PlanReadCall call planning rules", "[erpl_rfc][read_table_func]") {
 	}
 }
 
+TEST_CASE("PlanReadCall reads binary columns whole or not at all", "[erpl_rfc][read_table_func]") {
+	ReadTableFunctionDescriptor desc;
+	desc.function_name = "RFC_READ_TABLE";
+	desc.result_path = "/DATA";
+	desc.supports_et_data = true;
+	desc.supports_et_data_switch = true;
+	desc.settable_params = {"QUERY_TABLE", "FIELDS", "DELIMITER", "USE_ET_DATA_4_RETURN"};
+
+	auto raw_type = RfcType::FromTypeName("RAW", 16, 0);
+	auto char_type = RfcType::FromTypeName("CHAR", 10, 0);
+
+	// DATA has half the bytes; the configured delimiter is for DATA and may occur in values.
+	auto plan = PlanReadCall(desc, raw_type, "|");
+	REQUIRE(plan.use_et_data);
+	REQUIRE(plan.data_path == "/ET_DATA");
+	REQUIRE(plan.delimiter == std::string(1, '\x1f'));
+
+	// Another column goes the same way only when the scan does.
+	REQUIRE(PlanReadCall(desc, char_type, "").use_et_data == false);
+	REQUIRE(PlanReadCall(desc, char_type, "", "", "", "", true).use_et_data == true);
+
+	// A text is read with the key next to it then, so it needs the same separator.
+	auto text_type = RfcType::FromTypeName("STRING", 0, 0);
+	REQUIRE(PlanReadCall(desc, text_type, "|", "", "", "", true).use_et_data);
+	REQUIRE(PlanReadCall(desc, text_type, "|", "", "", "", true).delimiter == RfcExtendedOutput::SEPARATOR);
+	REQUIRE(PlanReadCall(desc, text_type, "|").delimiter == "|");
+	// Alone, an empty text is just the separator: one that no text consists of.
+	REQUIRE(PlanReadCall(desc, text_type, "").delimiter == RfcExtendedOutput::SEPARATOR);
+
+	// A system without SAP Note 2246160: the value cannot be read, other columns can.
+	auto old_system = desc;
+	old_system.supports_et_data = false;
+	old_system.supports_et_data_switch = false;
+	old_system.settable_params.erase("USE_ET_DATA_4_RETURN");
+	REQUIRE_THROWS_AS(PlanReadCall(old_system, raw_type, "", "NODE_KEY", "SNWD_PD"), InvalidInputException);
+	REQUIRE(PlanReadCall(old_system, char_type, "", "", "", "", true).data_path == "/DATA");
+
+	// What a custom reader returns for RAW is its own business.
+	auto custom = old_system;
+	custom.function_name = "Z_READ_TABLE";
+	REQUIRE(PlanReadCall(custom, raw_type, "").data_path == "/DATA");
+}
+
+TEST_CASE("RfcExtendedOutput reads numbers in any SAP user's notation", "[erpl_rfc][read_table_func]") {
+	auto read = [](const std::string &type_name, unsigned int length, const std::string &cell) {
+		auto type = RfcType::FromTypeName(type_name, length, 0);
+		return type.ConvertCsvValue(Value(RfcExtendedOutput::CellText(type, cell))).ToString();
+	};
+	for (auto &cell : {"3.132", "3,132", "3 132", "3132"}) {
+		REQUIRE(read("INT4", 10, cell) == "3132");
+	}
+	REQUIRE(read("INT2", 5, "32.768-") == "-32768");
+	REQUIRE(read("INT8", 19, "9.223.372.036.854.775.808-") == "-9223372036854775808");
+	REQUIRE(read("INT1", 3, "255") == "255");
+	REQUIRE(read("INT4", 10, "0") == "0");
+	REQUIRE(read("INT4", 10, "") == "NULL");
+	REQUIRE(read("FLTP", 16, " 2,5000000000000000E-01") == "0.25");
+	REQUIRE(read("FLTP", 16, "-2.5000000000000000E-01") == "-0.25");
+	REQUIRE(read("CHAR", 10, "3.132,5") == "3.132,5");
+	REQUIRE(read("DATS", 8, "20251031") == "2025-10-31");
+
+	// Blanks behind a text go, as in the other output, and nothing else.
+	for (auto type_name : {"CHAR", "STRING"}) {
+		REQUIRE(read(type_name, 40, "pretra\xc5\xbeiva\xc4\x8d \n\n") == "pretra\xc5\xbeiva\xc4\x8d");
+		REQUIRE(read(type_name, 40, "\xe9\x8c\xaf\xe8\xaa\xa4") == "\xe9\x8c\xaf\xe8\xaa\xa4");
+		REQUIRE(read(type_name, 40, "  a b") == "  a b");
+	}
+
+	REQUIRE(RfcExtendedOutput::Carries(RfcType::FromTypeName("RAW", 16, 0)));
+	REQUIRE(RfcExtendedOutput::Carries(RfcType::FromTypeName("CURR", 13, 2)));
+	// '1.234' is 1234 or 1.234, and a date is in the user's order.
+	REQUIRE(!RfcExtendedOutput::Carries(RfcType::FromTypeName("D34N", 34, 0)));
+	REQUIRE(!RfcExtendedOutput::Carries(RfcType::FromTypeName("UTCL", 27, 0)));
+	REQUIRE(RfcExtendedOutput::Carries(RfcType::FromTypeName("STRG", 0, 0)));
+	// A text read next to the key ends where it ends when read alone.
+	REQUIRE(read("STRG", 0, " a b \r\n") == " a b");
+}
+
+TEST_CASE("RfcExtendedOutput sorts keys as SAP does, from either output", "[erpl_rfc][read_table_func]") {
+	auto type = [](const std::string &name, unsigned int length, unsigned int decimals) {
+		return RfcType::FromTypeName(name, length, decimals);
+	};
+	auto ascend = [](const RfcType &t, const std::vector<std::string> &cells) {
+		for (idx_t i = 1; i < cells.size(); i++) {
+			INFO(cells[i - 1] << " before " << cells[i]);
+			REQUIRE(RfcExtendedOutput::SortText(t, cells[i - 1]) < RfcExtendedOutput::SortText(t, cells[i]));
+		}
+	};
+	ascend(type("INT4", 10, 0), {"2.147.483.648-", "1.000-", "999-", "10-", "9-", "0", "9", "10", "999", "1.000"});
+	ascend(type("DEC", 15, 2), {"-10.00", "-9.99", "-0.01", "0.00", "0.01", "9.99", "10.00"});
+	ascend(type("CHAR", 10, 0), {"", " A", "A", "A B", "AA", "a"});
+	ascend(type("NUMC", 4, 0), {"0000", "0009", "0010"});
+	ascend(type("RAW", 4, 0), {"0009FFFF", "000A0000", "FF000000"});
+
+	// DATA pads and has no thousands separators.
+	auto int_type = type("INT4", 10, 0);
+	REQUIRE(RfcExtendedOutput::SortText(int_type, "    32768-") == RfcExtendedOutput::SortText(int_type, "32.768-"));
+	REQUIRE(RfcExtendedOutput::SortText(int_type, "     3132 ") == RfcExtendedOutput::SortText(int_type, "3,132"));
+	REQUIRE(RfcExtendedOutput::SortText(type("CHAR", 10, 0), "USD  ") == "USD");
+}
+
+TEST_CASE("RfcExtendedOutput names a key in a filter", "[erpl_rfc][read_table_func]") {
+	auto literal = [](const std::string &name, unsigned int length, const std::string &cell) {
+		return RfcExtendedOutput::FilterLiteral(RfcType::FromTypeName(name, length, 0), cell);
+	};
+	REQUIRE(literal("CHAR", 10, "1000") == "'1000'");
+	REQUIRE(literal("CHAR", 10, " A  ") == "' A'");
+	REQUIRE(literal("CHAR", 10, "O'Neill' OR '1' = '1") == "'O''Neill'' OR ''1'' = ''1'");
+	// The initial value: ABAP has no empty literal.
+	REQUIRE(literal("CHAR", 10, "") == "' '");
+	REQUIRE(literal("INT4", 10, "32.768-") == "'-32768'");
+	REQUIRE(literal("INT4", 10, "0") == "'0'");
+	REQUIRE(literal("DEC", 15, "-99.99") == "'-99.99'");
+	REQUIRE(literal("DATS", 8, "20251031") == "'20251031'");
+	REQUIRE(literal("RAW", 4, "0A71FFFF") == "'0A71FFFF'");
+	// A binary fraction has no exact text, and one line of OPTIONS has 70 characters.
+	REQUIRE(literal("FLTP", 16, " 2,5000000000000000E-01").empty());
+	REQUIRE(literal("CHAR", 80, std::string(67, 'x')).size() == 69);
+	REQUIRE(literal("CHAR", 80, std::string(68, 'x')).empty());
+	REQUIRE(RfcReadTableBindData::ChunkWhereClause("A = '1' AND FIELD = " + literal("CHAR", 80, std::string(67, 'x')),
+	                                               RfcReadTableBindData::MAX_OPTION_LEN).size() == 2);
+}
+
+TEST_CASE("RfcExtendedOutput keeps numeric keys in numeric order", "[erpl_rfc][read_table_func]") {
+	auto int_type = RfcType::FromTypeName("INT4", 10, 0);
+	auto dec_type = RfcType::FromTypeName("DEC", 15, 2);
+	REQUIRE(RfcExtendedOutput::KeyText(int_type, "999") < RfcExtendedOutput::KeyText(int_type, "1.000"));
+	REQUIRE(RfcExtendedOutput::KeyText(dec_type, "9.50") < RfcExtendedOutput::KeyText(dec_type, "10.00"));
+	REQUIRE(RfcExtendedOutput::KeyText(RfcType::FromTypeName("RAW", 16, 0), "0A71") == "0A71");
+	REQUIRE(RfcExtendedOutput::KeyText(RfcType::FromTypeName("CHAR", 10, 0), " A") == " A");
+}
+
+TEST_CASE("RfcExtendedOutput splits a row into exactly its cells", "[erpl_rfc][read_table_func]") {
+	std::vector<std::string> cells;
+	REQUIRE(RfcExtendedOutput::Split("USD\x1f" "0A71\x1f", 3, cells));
+	REQUIRE(cells == std::vector<std::string>({"USD", "0A71", ""}));
+	REQUIRE(RfcExtendedOutput::Split("", 1, cells));
+	REQUIRE(cells == std::vector<std::string>({""}));
+	// SAP writes a row whose only field is empty as a lone separator.
+	REQUIRE(RfcExtendedOutput::Split("\x1f", 1, cells));
+	REQUIRE(cells == std::vector<std::string>({""}));
+	REQUIRE(RfcExtendedOutput::Split("a~b", 1, cells));
+	// A value that holds the separator: refused, never shifted into the next cell.
+	REQUIRE(!RfcExtendedOutput::Split("a\x1f" "b\x1f" "c", 2, cells));
+	REQUIRE(!RfcExtendedOutput::Split("a", 2, cells));
+	// Behind a column come only the keys, so there it can be told apart.
+	REQUIRE(RfcExtendedOutput::Split("a\x1f" "b\x1f" "K1\x1f" "K2", 3, cells, true));
+	REQUIRE(cells == std::vector<std::string>({"a\x1f" "b", "K1", "K2"}));
+	REQUIRE(RfcExtendedOutput::Split("a\x1f" "b", 1, cells, true));
+	REQUIRE(cells == std::vector<std::string>({"a\x1f" "b"}));
+	REQUIRE(!RfcExtendedOutput::Split("K1", 2, cells, true));
+}
+
 TEST_CASE("LookupSecretOption throws InvalidInputException on wrong secret type", "[erpl_rfc][read_table_func]") {
 	DuckDB db(nullptr);
 	db.LoadStaticExtension<ErplRfcExtension>();
@@ -625,3 +779,30 @@ TEST_CASE("ReadTableFunctionDescriptor::Inspect validates connection", "[erpl_rf
 	REQUIRE_THROWS_AS(ReadTableFunctionDescriptor::Inspect(nullptr, "ANY_FUNC"), InvalidInputException);
 }
 
+// DuckDB 1.5's StringUtil::Trim takes every byte above 0x7F for a blank.
+TEST_CASE("Trimming a text removes blanks only", "[erpl_rfc][text]") {
+	auto trim = [](std::string text) { erpl_text::Trim(text); return text; };
+	auto rtrim = [](std::string text) { erpl_text::RTrim(text); return text; };
+	const std::string malmo = "Malm\xc3\xb6", oesterreich = "\xc3\x96sterreich", error = "\xe9\x8c\xaf\xe8\xaa\xa4";
+	for (auto &text : {malmo, oesterreich, error, std::string("a b"), std::string("")}) {
+		REQUIRE(trim(text) == text);
+		REQUIRE(rtrim(text) == text);
+		REQUIRE(trim(" \t" + text + " \r\n") == text);
+		REQUIRE(rtrim(text + " \v\f") == text);
+	}
+	REQUIRE(rtrim("  a") == "  a");
+	REQUIRE(trim(std::string("a\0\0", 3)) == "a");
+	REQUIRE(trim(" \n ").empty());
+}
+
+TEST_CASE("SAP's refusal to sort a view is recognised in English and German", "[erpl_rfc][read_table_func]") {
+	// As SAP sends it: the parser's message is cut off at 50 characters.
+	auto message = [](const std::string &text) {
+		return "Failed to invoke function:\n--- RFC error info: RFC_ABAP_EXCEPTION ---\n\tMessage: ID:SAIS Type:E "
+		       "Number:000 DB_Error onIWEEKDAY:" + text + "\n\tKey: OPTION_NOT_VALID\n\tAbapMsgClass: SAIS";
+	};
+	REQUIRE(IsSortRefusedError(message("The parser produced the error: \"ORDER BY PRIMARY K")));
+	REQUIRE(IsSortRefusedError(message("Der Parser lieferte den Fehler: \"ORDER BY PRIMARY ")));
+	REQUIRE_FALSE(IsSortRefusedError(message("The parser produced the error: Only the prefixed l")));
+	REQUIRE_FALSE(IsSortRefusedError("Failed to invoke function: TABLE_NOT_AVAILABLE"));
+}

@@ -76,6 +76,7 @@ set(EXTENSION_SOURCES
       src/sap_function.cpp
       src/sap_type_conversion.cpp
       src/sap_rfc.cpp
+      src/sap_whole_rows.cpp
       src/duckdb_argument_helper.cpp
       src/duckdb_serialization_helper.cpp
       src/scanner_invoke.cpp

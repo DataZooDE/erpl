@@ -6,6 +6,7 @@
 #include "duckdb.hpp"
 #include "duckdb/common/types/blob.hpp"
 #include "sap_type_conversion.hpp"
+#include "sap_text.hpp"
 
 
 namespace duckdb
@@ -383,7 +384,7 @@ namespace duckdb
     Value decfloat2double(std::string dec_str)
     {
         // SAP's text for a DECFLOAT: plain or E-notation, sign leading or trailing.
-        StringUtil::Trim(dec_str);
+        erpl_text::Trim(dec_str);
         auto normalized = NormalizeAbapSignedNumeric(std::move(dec_str));
         if (normalized.empty()) {
             return Value(LogicalType::DOUBLE);

@@ -33,6 +33,7 @@
 #include "sap_storage.hpp"
 #include "sap_connection.hpp"
 #include "duckdb_compat.hpp"
+#include "sap_text.hpp"
 
 namespace duckdb {
 
@@ -302,7 +303,7 @@ static vector<string> ResolveTablePatterns(ClientContext &context, const string 
 					continue;
 				}
 				auto name = val.ToString();
-				StringUtil::Trim(name);
+				erpl_text::Trim(name);
 				if (!name.empty()) {
 					out.push_back(std::move(name));
 				}
@@ -338,7 +339,7 @@ static unique_ptr<Catalog> SapStorageAttach(optional_ptr<StorageExtensionInfo> s
 			auto tables_str = entry.second.ToString();
 			auto split = StringUtil::Split(tables_str, ',');
 			for (auto &s : split) {
-				StringUtil::Trim(s);
+				erpl_text::Trim(s);
 				if (s.empty()) {
 					continue;
 				}

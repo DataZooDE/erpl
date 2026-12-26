@@ -1,0 +1,9 @@
+@AbapCatalog.sqlViewName: 'ZERPL_NOKEYV'
+@AbapCatalog.compiler.compareFilter: true
+@AccessControl.authorizationCheck: #NOT_REQUIRED
+@EndUserText.label: 'erpl: a view without a key'
+define view ZERPL_NOKEY as select from zerpl_align {
+  k,
+  val_a,
+  val_b
+}

@@ -31,6 +31,50 @@ LOAD erpl;
   `totals => 'SHOW'|'HIDE'` apply to every characteristic on rows and columns, so one statement with
   `return => 'RESULT'` returns plain keys without result rows. Before, that took one `sap_bics_set_char_prop`
   per characteristic and property.
+- **[bics]** **`units => 'SHOW'` on `sap_bics_result` and `sap_bics_begin`** adds a column `<name>__UNIT` with the currency
+  or unit of each value, and `*` where BW added up different ones. Before, such a sum looked like any other.
+- **[rfc]** **`WHOLE_ROWS` on `sap_read_table`.** `true` reads all columns of a row in one RFC call instead of each
+  column in its own, `false` never does. Unset, erpl does it where the key repeats or SAP cannot sort by it.
+
+### Changed
+
+- **[bics]** **A calculation erpl does not compute is an error.** BW leaves "Calculate Single Values As" and "Calculate
+  Results As" of a BEx query to the client. Where erpl does not compute one (for example the normalisation to the
+  unrestricted overall result, or any of them with a hierarchy on the rows), the column held the plain value under a name
+  that promises another; with `totals => 'HIDE'` a share of a total was NULL. Both now stop the read and name the
+  calculation. `SET erpl_bics_unapplied_calculations = 'ignore'` gives the former values.
+
+### Fixed
+
+- **[trampoline]** **A second process that loads ERPL no longer crashes the first.** Every load wrote the
+  bundled SAP libraries over the files on disk, which other processes had mapped; they died with SIGSEGV or
+  SIGBUS, often only at exit. A file that is already right is now left alone, any other is replaced atomically.
+- **[rfc]** **`sap_read_table` no longer mixes the rows of a table whose key repeats.** The columns are read in
+  separate RFC calls and put together by key. Where the declared key does not identify a row (the active table of
+  a BW DataStore object with non-cumulative key figures, some views), values of different rows ended up in one
+  row, and a single column lost some rows and repeated others, all without an error. Such a read now goes on with
+  whole rows. With `ROWSKIPS` or `PARTITIONS` it is an error.
+- **[rfc]** **`sap_read_table` reads views that SAP cannot sort:** those without a key, and those whose fields are all
+  key fields, which many of SAP's own are. Every read failed with `ORDER BY PRIMARY KEY`, even of one column. They are
+  now read in a single call.
+- **[rfc]** **`sap_read_table` reads several columns of a table with a text in its key** (`SSTRING`, `STRING`). SAP
+  leaves such a field out of its fixed-width output, so the rows could not be matched and the read failed.
+- **[rfc]** **Reads with a `STRING` column, or one of more than 512 characters with the key, are matched by key** like
+  all others, where SAP Note 2246160 is applied. They were put together by position.
+- **[rfc]** **`sap_read_table` reads `CHAR` columns of more than 512 characters.** They failed with
+  `DATA_BUFFER_EXCEEDED`.
+- **[rfc]** **An empty `STRING` is empty.** It came back as `~`, the separator erpl passes to `RFC_READ_TABLE`.
+- **[bics]** **Values that start or end in a letter above ASCII reach BW whole.** With DuckDB 1.5, a filter or variable
+  value `Malmö` was sent as `Malm`, and `Österreich` as `sterreich`. DuckDB 2.0 was not affected.
+- **[rfc]** **`sap_read_table` returns whole GUIDs.** `RFC_READ_TABLE`'s fixed-width output holds only half of a `RAW`
+  value, so a `RAW(16)` column came back with 8 of its 16 bytes, and joins on it could match the wrong rows. Reads that
+  involve a `RAW` column or key now use the function's second output (SAP Note 2246160), where rows are matched by the
+  whole key. In these reads the smallest `INT2`/`INT4`/`INT8` value no longer fails with `*768-`, and `FLTP` has all its
+  digits. Without the note a `RAW` column is an error that names the note, no longer half a value.
+- **[bics]** **A formula of a BW query that divides by zero is NULL.** It was `0.0`, which BW sends along with the
+  mark that there is no value; BW's own front ends show `X`.
+- **[bics]** **A prepared `sap_bics_result` keeps its settings when the session was opened again.** The cell budget and
+  `erpl_bics_unapplied_conditions` went back to their defaults for that execution.
 
 ## v2026.12.17 — Consistent table reads, execute-time RFC calls, proto logon parity
 

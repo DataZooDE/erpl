@@ -102,20 +102,48 @@ SELECT * FROM sap_bics_show_cubes();
 Read data from an SAP table or CDS view. Supports projection pushdown, filter pushdown, and parallel reads.
 
 **Every row is one SAP row.** Each projected column is read in its own `RFC_READ_TABLE` call
-and the results are put side by side. When two or more columns are read, every call also
-carries the table's key fields (without the client): each batch is put into key order, and
-every chunk must carry the same keys in every column. If the table changes while it is being
+and the results are put side by side. Every call also carries the table's key fields (without
+the client): each batch is put into key order, and every chunk must carry the same keys in
+every column. If the table changes while it is being
 read, so that the calls return different rows, the query fails with "the table changed while
 it was being read". It never returns a row that mixes values from different SAP rows. Run it
 again. The cost is the key's width added to every column call and one extra pass per batch.
+
+**A key that repeats, or none.** Matching by key needs a key that identifies a row. Some tables
+declare one that does not: the active table of a BW DataStore object with non-cumulative key
+figures (`/BIC/A<name>2`), or a view. When the column reads meet two rows with the same key, the
+read goes on with whole rows, all columns in one call instead of in parallel, and no row is mixed,
+lost or repeated. Some views SAP cannot sort at all: those with no key besides the client, and those
+whose fields are all key fields, which many of SAP's own are. They are read whole in a single call.
+`WHOLE_ROWS = true` reads whole rows without trying the columns first, `false` never does. Limits:
+- `PARTITIONS` and `ROWSKIPS` count rows in key order, which is not defined among rows with the
+  same key. If the key repeats, such a read fails with "several rows have the same key". With
+  `WHOLE_ROWS = true`, or for a view that SAP cannot sort, `PARTITIONS` has no effect and `ROWSKIPS`
+  is refused.
+- The rows of one key, or of a view that SAP cannot sort, must fit into one call: 1,310,720 rows, or
+  `fetch_size` if that is larger. More is an error, not a part of the rows.
+- A row with a `STRING` or `RAW` column or more than 512 characters needs SAP Note 2246160, and
+  cannot include a `DECFLOAT` or `UTCLONG` column. Such a read fails if the key repeats: read
+  fewer columns, or add a filter that leaves one row per key.
+
+**Binary columns and keys (GUIDs) are read whole.** `RFC_READ_TABLE`'s fixed-width output has only
+the first half of a `RAW` value, 8 of a GUID's 16 bytes. A read that involves a `RAW` column or key
+therefore uses the function's second output (`USE_ET_DATA_4_RETURN`, SAP Note 2246160). So does one
+with a `STRING` column, or a column that together with the key has more than 512 characters. Columns
+are still read in parallel and matched by key.
+On a system without that note, reading a `RAW` column fails with "RFC_READ_TABLE on this system
+returns only the first half of its bytes": apply the note, use another reader function, or leave the
+column out. The other columns of such a table can be read; SAP's sort order then keeps rows with
+equal half keys together, and a key that really repeats is not noticed.
+
 This applies to readers with `RFC_READ_TABLE`'s fixed-width `DATA` layout: `RFC_READ_TABLE`
 itself and Z wrappers around it. Some reads are not covered and are still put side by side by
 position, as before:
-- tables without a key;
 - reads through `/SAPDS/RFC_READ_TABLE*` or another `TBLOUTxxxx`/`ET_DATA` reader. Their rows
   are not padded to fixed offsets, and they have no `GET_SORTED`;
-- reads that include a `STRING`/`XSTRING` column;
-- reads where a column together with the key does not fit `DATA`'s 512 characters.
+- reads that include a `STRING`, `XSTRING` or `RAW` column, or one that together with the key has
+  more than 512 characters, on a system without SAP Note 2246160 or next to a `DECFLOAT` or
+  `UTCLONG` column.
 
 A row-count mismatch between the column reads still fails the query in these cases too.
 
@@ -129,6 +157,7 @@ A row-count mismatch between the column reads still fails the query in these cas
 | `partitions` | UINTEGER | `erpl_rfc_partitions` | Read this many row ranges in parallel. Same rows, unspecified order |
 | `MAX_ROWS` | UINTEGER | 0 (all) | Maximum rows to return (after skipping `ROWSKIPS` rows) |
 | `ROWSKIPS` | UINTEGER | 0 | Number of leading rows to skip server-side via SAP `ROWSKIPS` (0..2,147,483,647) |
+| `WHOLE_ROWS` | BOOLEAN | automatic | `true`: read all columns of a row in one call. `false`: never. Unset: only if the key repeats or SAP cannot sort by it |
 | `READ_TABLE_FUNCTION` | VARCHAR | `erpl_rfc_read_table_function` (default `'RFC_READ_TABLE'`) | RFC function module to use for table extraction (see note) |
 | `READ_TABLE_DELIMITER` | VARCHAR | — | Single printable non-whitespace ASCII character (e.g. `'~'`, `'|'`) for custom or TABLE2 reader functions |
 | `SECRET` | VARCHAR | — | Named secret to use |
@@ -907,7 +936,7 @@ SELECT * FROM sap_bics_hierarchy('ZCOSTCENTER_H01', version='100', date_to='2025
 
 BICS queries use a stateful workflow: initialize a session, configure axes and filters, then fetch results.
 
-#### Step 1: `sap_bics_begin(cube_name [, id, return, variables, hierarchy_variables, variant, secret])`
+#### Step 1: `sap_bics_begin(cube_name [, id, return, variables, hierarchy_variables, variant, rows, columns, filters, display, totals, units, secret])`
 
 Initialize a BICS query session. `cube_name` may also be a BEx query technical
 name, which is resolved to its InfoProvider via `RSRREPDIR`.
@@ -925,6 +954,7 @@ name, which is resolved to its InfoProvider via `RSRREPDIR`.
 | `filters` | LIST\<VARCHAR\> | — | Characteristic **names** to take off the axes and make free, so they can be filtered with `sap_bics_filter`; it takes no member values |
 | `display` | VARCHAR | — | `'KEY'`, `'TEXT'` or `'BOTH'` for every characteristic on rows and columns, as `sap_bics_set_char_prop(..., 'DISPLAY', ...)` would set it for one |
 | `totals` | VARCHAR | — | `'SHOW'` or `'HIDE'` for every characteristic on rows and columns, as `sap_bics_set_char_prop(..., 'TOTALS', ...)` would set it for one |
+| `units` | VARCHAR | `'HIDE'` | `'SHOW'` adds the currency or unit of every value, with `return => 'RESULT'` only; see [the result's shape](#step-5-sap_bics_resultstate_id) |
 | `secret` | VARCHAR | — | Named secret |
 
 ```sql
@@ -932,7 +962,10 @@ SELECT * FROM sap_bics_begin('MY_CUBE', id='my_session');
 ```
 
 `display` and `totals` apply once, to the characteristics on an axis after `rows`, `columns` and `filters`; one put
-on an axis later keeps the query's setting, and so does a structure such as the key figures. With `return => 'RESULT'`
+on an axis later keeps the query's setting, and so does a structure such as the key figures. Where no characteristic is
+on an axis, the two change nothing. `totals => 'HIDE'` takes off result rows, not the nodes of a hierarchy: a node is a
+row and holds the sum of what is under it. A member that is not assigned has the key `''` or `'#'`, depending on the
+characteristic. With `return => 'RESULT'`
 a single statement returns plain keys without result rows, ready to join or compare:
 
 ```sql
@@ -1294,6 +1327,15 @@ characteristic's attribute order; see `sap_bics_attributes`), then one `DOUBLE` 
 column-axis tuple. A display attribute column whose name is already taken, for example by the
 same navigation attribute drilled down on the row axis, gets a `__2` suffix.
 
+With `units => 'SHOW'` (on `sap_bics_result`, or on `sap_bics_begin` with `return => 'RESULT'`) one `VARCHAR` column
+`<data column>__UNIT` per data column follows at the end: the currency or unit BW gives that value (`EUR`, `PC`). `*`
+marks a value that adds up different ones, which BW does without a message. A percentage has `%`; a counter, a
+rank, a variance and a value without a unit have NULL; `?` is a unit that BW has no name for (EUR times EUR).
+
+An amount is in its currency, as BW shows it: 106136 JPY are `106136.0`. SAP's tables hold every amount with two
+decimals, so `sap_read_table` returns 1061.36 for it; multiply by `10 ^ (2 - decimals)` (table `TCURX`) to compare the
+two. A formula that divides by zero is NULL.
+
 The column axis is read as tuples, one data column per tuple (BW's `E_N_COLUMNS`). With one
 element on the axis a column is named after its member (`0D_NW_NETV`); a cross-tab joins the
 members of all elements outer to inner (`0D_NW_NETV_2010`, `0D_NW_NETV_SUMME`). Names that are
@@ -1324,12 +1366,16 @@ runtime does (#196):
   n − 1), first value, last value and hide, each over the plain values of the detail rows the
   result row totals (the overall result over all of them).
 
-A missing cell is no value. Not applied, with the plain values and a trace warning naming the
-member and the calculation: normalisation to the unrestricted overall result (the result set
+A missing cell is no value. A normalisation needs its total in the result: where totals are hidden
+(`totals => 'HIDE'`, or by the query), the read fails, except for a group of one detail row, which is its own total.
+
+Not applied, and an error naming the member and the calculation: normalisation to the unrestricted overall result (the result set
 does not carry that total), the hierarchy-node calculations, the cumulated and "normal values
 only" variants, count all / average all, rounded sum, hide in hierarchy, cumulation, a
 calculation direction other than the default, single values applied to the results, and any
-calculation when a structure is on the row axis or a hierarchy is shown on it.
+calculation when a structure is on the row axis or a hierarchy is shown on it. `SET
+erpl_bics_unapplied_calculations = 'ignore'` reads the plain values instead (NULL for a normalisation
+without its total), with a trace warning.
 
 The active conditions of a BEx query (Top N, Bottom N, thresholds) are applied, as BW's own
 runtime does: a condition on specific characteristics while all of them are drilled down on one
@@ -2509,8 +2555,9 @@ Notes:
 - BCD precision is capped at DuckDB's `DECIMAL(38)` maximum; SAP fields wider
   than `DEC(20)` will be reported with `precision=38` and scale clamped to it.
 - **Raw byte columns in `sap_read_table`**: `RFC_READ_TABLE` cannot carry binary
-  data, so it spells `RAW` / `LRAW` / `RAWSTRING` / `RSTR` columns out as hex text
-  in its character `DATA` line. ERPL decodes that back into the bytes it stands
+  data, so it spells `RAW` / `LRAW` / `RAWSTRING` / `RSTR` columns out as hex text.
+  Its `DATA` line has room for only half of a `RAW` value, so ERPL reads these
+  columns from `ET_DATA`, which has all of it. ERPL decodes that back into the bytes it stands
   for, so the BLOB holds the payload and `octet_length()` is the true byte count.
   An empty raw column arrives as the field delimiter and is reported as `NULL`.
   Before v2026.08.18 the hex text was stored verbatim, which doubled
@@ -2591,6 +2638,7 @@ value only, so a `SET SESSION` cannot give one connection a store of its own.
 | `erpl_bics_fetch_fixed_overhead` | BIGINT | `0` | Fixed cost of a fetch, subtracted from the budget first; a budget that does not cover it yields one cell, so the query reports the budget it needs |
 | `erpl_bics_state_database` | VARCHAR | `''` (the main database) | Attached database that stores BICS sessions |
 | `erpl_bics_unapplied_conditions` | VARCHAR | `'error'` | `'ignore'` reads a result without the query conditions erpl cannot send |
+| `erpl_bics_unapplied_calculations` | VARCHAR | `'error'` | `'ignore'` reads the plain values where a query has a calculation erpl does not compute, and NULL for a share of a total that is hidden |
 
 `erpl_bics_stream_result_tables` controls how the response is read. With it on (the
 default) the four tables that grow with the result — `E_T_DATA_CELLS`, `E_T_ROWS`,
