@@ -71,12 +71,32 @@ namespace duckdb
 	//     handed out is a multiple of the batch size.
 	//   * A read at or past the end returns zero rows rather than erroring, so a
 	//     short read is how a worker discovers the table is exhausted.
+	struct RfcReadSkipPlan {
+		idx_t aligned_skip = 0;
+		unsigned int batch_size = STANDARD_VECTOR_SIZE;
+		unsigned int head_discard = 0;
+	};
+
+	struct RfcReadBatchRequest {
+		int32_t rowskips = 0;
+		int32_t rowcount = 0;
+	};
+
 	class RfcRowWindowScheduler
 	{
 		public:
+			struct WindowClaim {
+				idx_t offset = 0;
+				idx_t count = 0;
+				idx_t batch_size = 0;
+				idx_t head_discard = 0;
+				bool allow_warmup = false;
+			};
+
 			// window_size is rounded up to a multiple of batch_size so that every
 			// offset stays batch-aligned.  max_rows == 0 means "no limit".
-			RfcRowWindowScheduler(idx_t window_size, idx_t batch_size, idx_t max_rows);
+			RfcRowWindowScheduler(idx_t window_size, idx_t batch_size, idx_t max_rows,
+			                      idx_t start_rowskips = 0);
 
 			// Claims the next window.  `count` is the LOGICAL row count for the window,
 			// which may be smaller than the window size when MAX_ROWS clips it; the
@@ -89,6 +109,7 @@ namespace duckdb
 			// ROWSKIPS ceiling into a silently truncated result, which is exactly what
 			// the ceiling exists to prevent.
 			enum class ClaimResult { CLAIMED, EXHAUSTED, ADDRESS_LIMIT };
+			ClaimResult Claim(WindowClaim &claim);
 			ClaimResult Claim(idx_t &offset, idx_t &count);
 
 			// Called by a worker that read fewer rows than it asked for.  Prevents
@@ -104,6 +125,12 @@ namespace duckdb
 			idx_t window_size;
 			idx_t batch_size;
 			idx_t max_rows;
+			idx_t start_rowskips = 0;
+			bool start_overflow = false;
+			bool has_raw_end = false;
+			idx_t raw_end = 0;
+			WindowClaim initial_claim;
+			std::atomic<bool> initial_window_pending{false};
 			std::atomic<idx_t> next_offset{0};
 			std::atomic<bool> exhausted{false};
 	};
@@ -303,6 +330,7 @@ namespace duckdb
 
 		private:
 			friend struct RfcReadTableFilterTestAccess;
+			friend struct RfcReadTableRowSkipsTestAccess;
 			std::string read_table_function;
 			std::string read_table_delimiter;
 			std::string read_table_function_source = "default";
@@ -422,9 +450,13 @@ namespace duckdb
 			// any worker runs.  Step() does the same for the unpartitioned path.
 			void ResolveEffectiveMaxBatchSize();
 			unsigned int GetLimit() const { return limit; }
+			void SetRowSkips(unsigned int n);
+			unsigned int GetRowSkips() const { return rowskips; }
 			unsigned int EffectiveFetchSize() const {
 				return fetch_size_override != 0 ? fetch_size_override : GetRfcReadTableBatchBudget();
 			}
+		private:
+			unsigned int rowskips = 0;
     };
 
 	enum class ReadTableStates {
@@ -440,6 +472,7 @@ namespace duckdb
 	class RfcReadColumnStateMachine 
 	{
 		friend class RfcReadColumnTask;
+		friend struct RfcReadTableRowSkipsTestAccess;
 
 		public:
 			RfcReadColumnStateMachine(RfcReadTableBindData *bind_data, idx_t column_idx, unsigned int limit);
@@ -487,7 +520,18 @@ namespace duckdb
 			// connection at the end of a successful batch.
 			// Point this state machine at one window of a partitioned scan.  The batch
 			// size is pinned for the window's lifetime; see CreateFunctionArguments.
-			void SetWindow(idx_t offset, unsigned int batch_size, unsigned int rows_in_window);
+			void SetWindow(idx_t offset, unsigned int batch_size, unsigned int rows_in_window,
+			               unsigned int head_discard = 0, bool allow_warmup = false,
+			               unsigned int max_batch_size = 0);
+
+			static RfcReadSkipPlan PlanInitialSkip(idx_t rowskips, unsigned int limit,
+			                                       unsigned int max_batch_size = MAX_BATCH_SIZE);
+			static unsigned int TrimmedActualBatchSizeForOffset(unsigned int desired, idx_t sap_offset,
+			                                                    idx_t raw_remaining);
+			RfcReadBatchRequest NextRfcBatchRequest(const std::string &table_name = "") const;
+			void ApplyExtractedBatch(unsigned int extracted_from_sap, unsigned int actual_batch_size);
+			bool NextEmitRange(idx_t &batch_start, idx_t &batch_end) const;
+			void AdvanceEmittedChunk(unsigned int emitted_rows);
 
 			bool HasApprovedPersistentSlot() const {
 				return persistent_decision == PersistentDecision::APPROVED;
@@ -527,7 +571,7 @@ namespace duckdb
 			//     produce an illegal (non-divisor) ROWCOUNT — in that case
 			//     we over-fetch and rely on LoadNextBatchToDuckDBColumn() to
 			//     clip the surplus client-side.
-			static unsigned int NextDesiredBatchSize(unsigned int current, unsigned int total_rows_after,
+			static unsigned int NextDesiredBatchSize(unsigned int current, idx_t total_rows_after,
 			                                         unsigned int max_batch_size = MAX_BATCH_SIZE);
 			static unsigned int TrimmedActualBatchSize(unsigned int desired, unsigned int total_rows, unsigned int limit);
 
@@ -543,12 +587,20 @@ namespace duckdb
 			bool active = true;
 			bool row_id_column_id = false;
 			unsigned int desired_batch_size = STANDARD_VECTOR_SIZE;
-			// Partitioned scans only.  window_offset is the first row of the window
-			// this state machine is reading; fixed_batch_size pins desired_batch_size
-			// so it never doubles, which is what keeps every ROWSKIPS a multiple of
-			// ROWCOUNT once an offset is involved.
+			// Window / ROWSKIPS state.  window_offset is the aligned SAP starting
+			// offset of this state machine (0 for an unskipped serial scan).
+			// fixed_batch_size pins desired_batch_size so it never doubles or trims
+			// (used by full-size partitioned windows).  head_discard_remaining is the
+			// unaligned remainder (rowskips - aligned_skip) discarded client-side
+			// before emitting rows; fetched_rows tracks all raw rows consumed from
+			// SAP (including discarded head rows) so the next ROWSKIPS stays aligned.
 			idx_t window_offset = 0;
 			bool fixed_batch_size = false;
+			idx_t fetched_rows = 0;
+			unsigned int head_discard_remaining = 0;
+			unsigned int batch_row_offset = 0;
+			unsigned int last_actual_batch_size = 0;
+			unsigned int max_warmup_batch_size = 0;
 			unsigned int pending_records = 0;
 			unsigned int cardinality = 0;
 			unsigned int batch_count = 0;
@@ -641,6 +693,7 @@ namespace duckdb
 
 	class RfcReadColumnTask : public duckdb::BaseExecutorTask 
 	{
+		friend struct RfcReadTableRowSkipsTestAccess;
 		public:
 			RfcReadColumnTask(RfcReadColumnStateMachine *owning_state_machine, duckdb::TaskExecutor &executor, duckdb::Vector &current_column_output);
 			void ExecuteTask();

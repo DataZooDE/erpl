@@ -1,0 +1,630 @@
+#include "catch.hpp"
+#include "test_helpers.hpp"
+#include "duckdb.hpp"
+#include "duckdb_compat.hpp"
+
+#include <algorithm>
+#include <limits>
+#include <mutex>
+#include <thread>
+#include <vector>
+
+#include "sap_rfc.hpp"
+#include "scanner_read_table.hpp"
+
+using namespace duckdb;
+
+namespace duckdb {
+struct RfcReadTableRowSkipsTestAccess {
+	static void SetupSingleColumn(RfcReadTableBindData &bind, const std::string &col_name) {
+		bind.column_names = {col_name};
+		bind.column_types = {RfcType::FromTypeName("CHAR", 10, 0)};
+		bind.column_widths = {10};
+		bind.projected_to_rfc_column = {0};
+		bind.align_rows = false;
+	}
+
+	static std::vector<Value> BuildArgsWithContext(ClientContext &context,
+	                                               RfcReadColumnStateMachine &sm,
+	                                               const ReadTableFunctionDescriptor &desc,
+	                                               const std::string &delimiter = "",
+	                                               bool use_et_data = false) {
+		auto &scheduler = TaskScheduler::GetScheduler(context);
+		TaskExecutor executor(scheduler);
+		Vector dummy_vec(LogicalType::VARCHAR);
+		RfcReadColumnTask task(&sm, executor, dummy_vec);
+		return task.CreateFunctionArguments(desc, delimiter, use_et_data);
+	}
+};
+} // namespace duckdb
+
+namespace {
+
+constexpr idx_t kInt32Max = static_cast<idx_t>(std::numeric_limits<int32_t>::max());
+
+ReadTableFunctionDescriptor MakeStandardReadTableDesc() {
+	ReadTableFunctionDescriptor desc;
+	desc.function_name = "RFC_READ_TABLE";
+	desc.result_path = "/DATA";
+	desc.has_fields = true;
+	desc.settable_params = {"QUERY_TABLE", "FIELDS", "OPTIONS", "ROWSKIPS", "ROWCOUNT", "GET_SORTED", "DELIMITER"};
+	return desc;
+}
+
+int32_t FindInt32Arg(const std::vector<Value> &args, const std::string &key) {
+	for (const auto &entry : args) {
+		if (entry.type().id() != LogicalTypeId::STRUCT) {
+			continue;
+		}
+		auto &children = StructValue::GetChildren(entry);
+		auto &struct_types = StructType::GetChildTypes(entry.type());
+		for (idx_t i = 0; i < struct_types.size(); i++) {
+			if (struct_types[i].first == key) {
+				return children[i].GetValue<int32_t>();
+			}
+		}
+	}
+	FAIL("Argument '" << key << "' not found in RFC function args");
+	return -1;
+}
+
+struct SimulatedCall {
+	int32_t rowskips = 0;
+	int32_t rowcount = 0;
+	unsigned int returned = 0;
+};
+
+struct SimulationResult {
+	std::vector<idx_t> emitted_rows;
+	std::vector<SimulatedCall> calls;
+};
+
+// Drives RfcReadColumnStateMachine end-to-end against an in-memory synthetic table of
+// `table_rows` rows (0, 1, ..., table_rows - 1), recording every (ROWSKIPS, ROWCOUNT)
+// sent to SAP and checking SAP's strict ROWSKIPS % ROWCOUNT == 0 server rule.
+SimulationResult SimulateSerialScan(idx_t table_rows, idx_t rowskips, unsigned int limit,
+                                    unsigned int max_batch_size = RfcReadColumnStateMachine::MAX_BATCH_SIZE) {
+	SimulationResult out;
+	auto plan = RfcReadColumnStateMachine::PlanInitialSkip(rowskips, limit, max_batch_size);
+	RfcReadColumnStateMachine sm(/*bind_data=*/nullptr, /*column_idx=*/0, limit);
+	sm.SetWindow(plan.aligned_skip, plan.batch_size, limit, plan.head_discard,
+	             /*allow_warmup=*/true, max_batch_size);
+
+	int guard_steps = 0;
+	while (!sm.Finished()) {
+		REQUIRE(++guard_steps < 10000);
+		auto req = sm.NextRfcBatchRequest("TEST_TAB");
+		REQUIRE(req.rowcount > 0);
+		REQUIRE(req.rowskips >= 0);
+		// SAP RFC_READ_TABLE hard invariant: ROWSKIPS MOD ROWCOUNT = 0.
+		REQUIRE((req.rowskips % req.rowcount) == 0);
+
+		idx_t start = static_cast<idx_t>(req.rowskips);
+		unsigned int returned = 0;
+		if (start < table_rows) {
+			idx_t avail = table_rows - start;
+			returned = static_cast<unsigned int>(std::min<idx_t>(avail, static_cast<idx_t>(req.rowcount)));
+		}
+		out.calls.push_back({req.rowskips, req.rowcount, returned});
+		sm.ApplyExtractedBatch(returned, static_cast<unsigned int>(req.rowcount));
+
+		// Drain emitted DuckDB chunks from this batch.
+		while (!sm.Finished()) {
+			idx_t b_start = 0, b_end = 0;
+			if (!sm.NextEmitRange(b_start, b_end)) {
+				sm.AdvanceEmittedChunk(0);
+				break;
+			}
+			for (idx_t i = b_start; i < b_end; i++) {
+				out.emitted_rows.push_back(start + i);
+			}
+			sm.AdvanceEmittedChunk(static_cast<unsigned int>(b_end - b_start));
+			if (sm.GetCardinality() == 0) {
+				break;
+			}
+			// If no pending records remain in this batch, break to next EXTRACT.
+			idx_t next_start = 0, next_end = 0;
+			if (!sm.Finished() && !sm.NextEmitRange(next_start, next_end)) {
+				break;
+			}
+		}
+	}
+	return out;
+}
+
+std::vector<idx_t> ExpectedRange(idx_t table_rows, idx_t rowskips, unsigned int limit) {
+	std::vector<idx_t> expected;
+	if (rowskips >= table_rows) {
+		return expected;
+	}
+	idx_t end = table_rows;
+	if (limit > 0 && rowskips + limit < end) {
+		end = rowskips + limit;
+	}
+	for (idx_t i = rowskips; i < end; i++) {
+		expected.push_back(i);
+	}
+	return expected;
+}
+
+SimulationResult SimulatePartitionedScan(idx_t table_rows, idx_t rowskips, unsigned int limit,
+                                         unsigned int partitions, idx_t main_batch_size,
+                                         idx_t window_size = 0) {
+	idx_t effective_batch = main_batch_size;
+	if (rowskips > 0 && limit > 0 && limit < effective_batch) {
+		effective_batch = limit;
+	}
+	if (window_size == 0) {
+		window_size = effective_batch;
+	}
+	RfcRowWindowScheduler scheduler(window_size, effective_batch, limit, rowskips);
+
+	std::mutex lock;
+	SimulationResult out;
+
+	auto worker = [&]() {
+		while (true) {
+			RfcRowWindowScheduler::WindowClaim claim;
+			auto res = scheduler.Claim(claim);
+			REQUIRE(res != RfcRowWindowScheduler::ClaimResult::ADDRESS_LIMIT);
+			if (res != RfcRowWindowScheduler::ClaimResult::CLAIMED) {
+				return;
+			}
+			RfcReadColumnStateMachine sm(/*bind_data=*/nullptr, /*column_idx=*/0,
+			                             static_cast<unsigned int>(claim.count));
+			sm.SetWindow(claim.offset, static_cast<unsigned int>(claim.batch_size),
+			             static_cast<unsigned int>(claim.count),
+			             static_cast<unsigned int>(claim.head_discard),
+			             claim.allow_warmup,
+			             static_cast<unsigned int>(scheduler.BatchSize()));
+
+			std::vector<idx_t> local_rows;
+			std::vector<SimulatedCall> local_calls;
+			int guard_steps = 0;
+			while (!sm.Finished()) {
+				REQUIRE(++guard_steps < 10000);
+				auto req = sm.NextRfcBatchRequest("TEST_TAB");
+				REQUIRE(req.rowcount > 0);
+				REQUIRE(req.rowskips >= 0);
+				REQUIRE((req.rowskips % req.rowcount) == 0);
+
+				idx_t start = static_cast<idx_t>(req.rowskips);
+				unsigned int returned = 0;
+				if (start < table_rows) {
+					idx_t avail = table_rows - start;
+					returned = static_cast<unsigned int>(std::min<idx_t>(avail, static_cast<idx_t>(req.rowcount)));
+				}
+				local_calls.push_back({req.rowskips, req.rowcount, returned});
+				sm.ApplyExtractedBatch(returned, static_cast<unsigned int>(req.rowcount));
+
+				while (!sm.Finished()) {
+					idx_t b_start = 0, b_end = 0;
+					if (!sm.NextEmitRange(b_start, b_end)) {
+						sm.AdvanceEmittedChunk(0);
+						break;
+					}
+					for (idx_t i = b_start; i < b_end; i++) {
+						local_rows.push_back(start + i);
+					}
+					sm.AdvanceEmittedChunk(static_cast<unsigned int>(b_end - b_start));
+					idx_t next_start = 0, next_end = 0;
+					if (!sm.Finished() && !sm.NextEmitRange(next_start, next_end)) {
+						break;
+					}
+				}
+			}
+
+			if (sm.GetTotalRows() < claim.count) {
+				scheduler.ReportExhausted();
+			}
+
+			std::lock_guard<std::mutex> g(lock);
+			out.emitted_rows.insert(out.emitted_rows.end(), local_rows.begin(), local_rows.end());
+			out.calls.insert(out.calls.end(), local_calls.begin(), local_calls.end());
+		}
+	};
+
+	std::vector<std::thread> threads;
+	for (unsigned int i = 0; i < partitions; i++) {
+		threads.emplace_back(worker);
+	}
+	for (auto &t : threads) {
+		t.join();
+	}
+	std::sort(out.emitted_rows.begin(), out.emitted_rows.end());
+	return out;
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// 1. Named parameter registration & bind-data validation
+// ---------------------------------------------------------------------------
+
+TEST_CASE("sap_read_table exposes optional ROWSKIPS UINTEGER named parameter",
+          "[erpl_rfc][rowskips]") {
+	auto fn = CreateRfcReadTableScanFunction();
+	auto params = duckdb_compat::NamedParameterTypes(fn);
+	auto it = std::find_if(params.begin(), params.end(), [](const auto &kv) {
+		return StringUtil::CIEquals(kv.first, "ROWSKIPS");
+	});
+	REQUIRE(it != params.end());
+	REQUIRE(it->second.id() == LogicalTypeId::UINTEGER);
+}
+
+TEST_CASE("RfcReadTableBindData::SetRowSkips enforces INT32_MAX ceiling",
+          "[erpl_rfc][rowskips]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	ReadTableFunctionOptions opts;
+	RfcReadTableBindData bind_data("SFLIGHT", 0, 0, opts, &DefaultRfcConnectionFactory, *con.context);
+
+	REQUIRE(bind_data.GetRowSkips() == 0u);
+	REQUIRE_NOTHROW(bind_data.SetRowSkips(0));
+	REQUIRE_NOTHROW(bind_data.SetRowSkips(100));
+	REQUIRE(bind_data.GetRowSkips() == 100u);
+	REQUIRE_NOTHROW(bind_data.SetRowSkips(static_cast<unsigned int>(kInt32Max)));
+	REQUIRE(bind_data.GetRowSkips() == static_cast<unsigned int>(kInt32Max));
+
+	REQUIRE_THROWS_AS(bind_data.SetRowSkips(static_cast<unsigned int>(kInt32Max) + 1u), InvalidInputException);
+	REQUIRE_THROWS_AS(bind_data.SetRowSkips(std::numeric_limits<unsigned int>::max()), InvalidInputException);
+}
+
+// ---------------------------------------------------------------------------
+// 2. PlanInitialSkip invariants
+// ---------------------------------------------------------------------------
+
+TEST_CASE("PlanInitialSkip preserves existing behavior when ROWSKIPS == 0",
+          "[erpl_rfc][rowskips]") {
+	using SM = RfcReadColumnStateMachine;
+
+	auto p0 = SM::PlanInitialSkip(0, 0);
+	REQUIRE(p0.aligned_skip == 0);
+	REQUIRE(p0.batch_size == STANDARD_VECTOR_SIZE);
+	REQUIRE(p0.head_discard == 0);
+
+	auto p10 = SM::PlanInitialSkip(0, 10);
+	REQUIRE(p10.aligned_skip == 0);
+	REQUIRE(p10.batch_size == 10u);
+	REQUIRE(p10.head_discard == 0);
+
+	auto pmax = SM::PlanInitialSkip(0, SM::MAX_BATCH_SIZE);
+	REQUIRE(pmax.aligned_skip == 0);
+	REQUIRE(pmax.batch_size == SM::MAX_BATCH_SIZE);
+	REQUIRE(pmax.head_discard == 0);
+
+	auto pover = SM::PlanInitialSkip(0, SM::MAX_BATCH_SIZE + 1);
+	REQUIRE(pover.aligned_skip == 0);
+	REQUIRE(pover.batch_size == STANDARD_VECTOR_SIZE);
+	REQUIRE(pover.head_discard == 0);
+}
+
+TEST_CASE("PlanInitialSkip sends real server-side ROWSKIPS > 0 and satisfies ROWSKIPS % ROWCOUNT == 0",
+          "[erpl_rfc][rowskips]") {
+	using SM = RfcReadColumnStateMachine;
+
+	// Exact multiple: ROWSKIPS=100, MAX_ROWS=10 MUST send ROWSKIPS=100, ROWCOUNT=10 (not aligned_skip=0!)
+	{
+		auto p = SM::PlanInitialSkip(100, 10);
+		REQUIRE(p.aligned_skip == 100);
+		REQUIRE(p.batch_size == 10u);
+		REQUIRE(p.head_discard == 0u);
+		REQUIRE(p.aligned_skip % p.batch_size == 0);
+	}
+
+	// Non-multiple: ROWSKIPS=105, MAX_ROWS=10 -> aligned_skip=100, batch=10, head_discard=5
+	{
+		auto p = SM::PlanInitialSkip(105, 10);
+		REQUIRE(p.aligned_skip == 100);
+		REQUIRE(p.batch_size == 10u);
+		REQUIRE(p.head_discard == 5u);
+		REQUIRE(p.aligned_skip % p.batch_size == 0);
+	}
+
+	// Small skip without MAX_ROWS: ROWSKIPS=100, MAX_ROWS=0 -> must still push ROWSKIPS=100!
+	{
+		auto p = SM::PlanInitialSkip(100, 0);
+		REQUIRE(p.aligned_skip == 100);
+		REQUIRE(p.batch_size == 100u);
+		REQUIRE(p.head_discard == 0u);
+		REQUIRE(p.aligned_skip % p.batch_size == 0);
+	}
+
+	// Large skip with small MAX_ROWS: ROWSKIPS=5000, MAX_ROWS=10 -> ROWSKIPS=5000, ROWCOUNT=10
+	{
+		auto p = SM::PlanInitialSkip(5000, 10);
+		REQUIRE(p.aligned_skip == 5000);
+		REQUIRE(p.batch_size == 10u);
+		REQUIRE(p.head_discard == 0u);
+	}
+
+	// Sweep a wide variety of (rowskips, limit, max_batch) combinations.
+	for (idx_t skip : {idx_t(1), idx_t(7), idx_t(10), idx_t(100), idx_t(105), idx_t(107),
+	                   idx_t(2048), idx_t(5000), idx_t(5003), idx_t(100000), kInt32Max}) {
+		for (unsigned int lim : {0u, 1u, 5u, 10u, 100u, 2048u, 50000u}) {
+			for (unsigned int cap : {2048u, 8192u, SM::MAX_BATCH_SIZE}) {
+				auto p = SM::PlanInitialSkip(skip, lim, cap);
+				REQUIRE(p.batch_size >= 1u);
+				REQUIRE(p.batch_size <= cap);
+				REQUIRE(p.aligned_skip > 0);
+				REQUIRE(p.aligned_skip <= kInt32Max);
+				REQUIRE((p.aligned_skip % p.batch_size) == 0);
+				REQUIRE(p.aligned_skip + p.head_discard == skip);
+				REQUIRE(p.head_discard < p.batch_size);
+			}
+		}
+	}
+
+	// INT32_MAX overflow guard
+	REQUIRE_THROWS_AS(SM::PlanInitialSkip(kInt32Max + 1, 0), InvalidInputException);
+	REQUIRE_THROWS_AS(SM::PlanInitialSkip(kInt32Max + 1, 10), InvalidInputException);
+}
+
+// ---------------------------------------------------------------------------
+// 3. Actual RFC argument list emitted by RfcReadColumnTask::CreateFunctionArguments
+// ---------------------------------------------------------------------------
+
+TEST_CASE("CreateFunctionArguments sends aligned ROWSKIPS > 0 and ROWCOUNT to the RFC layer",
+          "[erpl_rfc][rowskips]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	ReadTableFunctionOptions opts;
+	RfcReadTableBindData bind_data("DD02L", 0, 10, opts, &DefaultRfcConnectionFactory, *con.context);
+	RfcReadTableRowSkipsTestAccess::SetupSingleColumn(bind_data, "TABNAME");
+	auto desc = MakeStandardReadTableDesc();
+
+	SECTION("ROWSKIPS=100, MAX_ROWS=10 sends ROWSKIPS=100, ROWCOUNT=10") {
+		auto plan = RfcReadColumnStateMachine::PlanInitialSkip(100, 10);
+		RfcReadColumnStateMachine sm(&bind_data, 0, 10);
+		sm.SetWindow(plan.aligned_skip, plan.batch_size, 10, plan.head_discard, true);
+
+		auto args = RfcReadTableRowSkipsTestAccess::BuildArgsWithContext(*con.context, sm, desc);
+		auto sent_skip = FindInt32Arg(args, "ROWSKIPS");
+		auto sent_count = FindInt32Arg(args, "ROWCOUNT");
+		REQUIRE(sent_skip == 100);
+		REQUIRE(sent_count == 10);
+		REQUIRE((sent_skip % sent_count) == 0);
+	}
+
+	SECTION("ROWSKIPS=105, MAX_ROWS=10 sends aligned calls (100, 10) then (110, 5)") {
+		auto plan = RfcReadColumnStateMachine::PlanInitialSkip(105, 10);
+		RfcReadColumnStateMachine sm(&bind_data, 0, 10);
+		sm.SetWindow(plan.aligned_skip, plan.batch_size, 10, plan.head_discard, true);
+
+		// First call
+		auto args1 = RfcReadTableRowSkipsTestAccess::BuildArgsWithContext(*con.context, sm, desc);
+		auto skip1 = FindInt32Arg(args1, "ROWSKIPS");
+		auto count1 = FindInt32Arg(args1, "ROWCOUNT");
+		REQUIRE(skip1 == 100);
+		REQUIRE(count1 == 10);
+		REQUIRE((skip1 % count1) == 0);
+
+		// Simulate SAP returning 10 rows -> 5 discarded, 5 emitted
+		sm.ApplyExtractedBatch(10, 10);
+		idx_t bs = 0, be = 0;
+		REQUIRE(sm.NextEmitRange(bs, be));
+		REQUIRE(bs == 5);
+		REQUIRE(be == 10);
+		sm.AdvanceEmittedChunk(5);
+
+		// Second call
+		auto args2 = RfcReadTableRowSkipsTestAccess::BuildArgsWithContext(*con.context, sm, desc);
+		auto skip2 = FindInt32Arg(args2, "ROWSKIPS");
+		auto count2 = FindInt32Arg(args2, "ROWCOUNT");
+		REQUIRE(skip2 == 110);
+		REQUIRE(count2 > 0);
+		REQUIRE((skip2 % count2) == 0);
+	}
+
+	SECTION("INT32_MAX overflow during execution is rejected loudly by CreateFunctionArguments") {
+		auto plan = RfcReadColumnStateMachine::PlanInitialSkip(kInt32Max, 10);
+		RfcReadColumnStateMachine sm(&bind_data, 0, 10);
+		sm.SetWindow(plan.aligned_skip, plan.batch_size, 10, plan.head_discard, true);
+
+		// First call at 2147483640 is legal
+		auto args1 = RfcReadTableRowSkipsTestAccess::BuildArgsWithContext(*con.context, sm, desc);
+		REQUIRE(FindInt32Arg(args1, "ROWSKIPS") == 2147483640);
+		REQUIRE(FindInt32Arg(args1, "ROWCOUNT") == 10);
+
+		// Simulate SAP returning 10 rows -> 7 discarded, 3 emitted; next offset is 2147483650 > INT32_MAX
+		sm.ApplyExtractedBatch(10, 10);
+		sm.AdvanceEmittedChunk(3);
+
+		REQUIRE_THROWS_WITH(
+		    RfcReadTableRowSkipsTestAccess::BuildArgsWithContext(*con.context, sm, desc),
+		    Catch::Contains("32-bit integer"));
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 4. End-to-end serial state-machine simulations
+// ---------------------------------------------------------------------------
+
+TEST_CASE("Serial state machine handles ROWSKIPS=0, exact, non-multiple, warmup, and past EOF",
+          "[erpl_rfc][rowskips]") {
+	SECTION("ROWSKIPS=0 unchanged") {
+		auto r = SimulateSerialScan(/*table_rows=*/5000, /*rowskips=*/0, /*limit=*/0);
+		REQUIRE(r.emitted_rows == ExpectedRange(5000, 0, 0));
+		REQUIRE(r.calls.front().rowskips == 0);
+	}
+
+	SECTION("Exact multiple ROWSKIPS=100, MAX_ROWS=10") {
+		auto r = SimulateSerialScan(/*table_rows=*/500, /*rowskips=*/100, /*limit=*/10);
+		REQUIRE(r.emitted_rows == ExpectedRange(500, 100, 10));
+		REQUIRE(r.calls.size() == 1);
+		REQUIRE(r.calls[0].rowskips == 100);
+		REQUIRE(r.calls[0].rowcount == 10);
+	}
+
+	SECTION("Non-multiple ROWSKIPS=105, MAX_ROWS=10") {
+		auto r = SimulateSerialScan(/*table_rows=*/500, /*rowskips=*/105, /*limit=*/10);
+		REQUIRE(r.emitted_rows == ExpectedRange(500, 105, 10));
+		REQUIRE(r.calls.size() == 2);
+		REQUIRE(r.calls[0].rowskips == 100);
+		REQUIRE(r.calls[0].rowcount == 10);
+		REQUIRE(r.calls[1].rowskips == 110);
+		REQUIRE(r.calls[1].rowcount == 5);
+	}
+
+	SECTION("Non-multiple prime-tail ROWSKIPS=107, MAX_ROWS=10 over-fetches safely and clips") {
+		auto r = SimulateSerialScan(/*table_rows=*/500, /*rowskips=*/107, /*limit=*/10);
+		REQUIRE(r.emitted_rows == ExpectedRange(500, 107, 10));
+		REQUIRE(r.calls.size() == 2);
+		REQUIRE(r.calls[0].rowskips == 100);
+		REQUIRE(r.calls[0].rowcount == 10);
+		REQUIRE(r.calls[1].rowskips == 110);
+		REQUIRE(r.calls[1].rowcount == 10);
+	}
+
+	SECTION("Small skip with large table warms up cleanly instead of stalling at tiny batches") {
+		auto r = SimulateSerialScan(/*table_rows=*/10000, /*rowskips=*/100, /*limit=*/0);
+		REQUIRE(r.emitted_rows == ExpectedRange(10000, 100, 0));
+		REQUIRE(r.calls.front().rowskips == 100);
+		REQUIRE(r.calls.size() < 20);
+	}
+
+	SECTION("Small skip with large MAX_ROWS warms up cleanly") {
+		auto r = SimulateSerialScan(/*table_rows=*/10000, /*rowskips=*/5, /*limit=*/5000);
+		REQUIRE(r.emitted_rows == ExpectedRange(10000, 5, 5000));
+		REQUIRE(r.calls.front().rowskips == 5);
+		REQUIRE(r.calls.size() < 25);
+	}
+
+	SECTION("Large skip >= STANDARD_VECTOR_SIZE with head_discard spanning multi-chunk batch") {
+		auto r = SimulateSerialScan(/*table_rows=*/25000, /*rowskips=*/10000, /*limit=*/0);
+		REQUIRE(r.emitted_rows == ExpectedRange(25000, 10000, 0));
+		REQUIRE(r.calls.front().rowskips > 0);
+	}
+
+	SECTION("ROWSKIPS past EOF returns 0 rows cleanly") {
+		// Table ends inside head_discard window (100..102 < 105)
+		{
+			auto r = SimulateSerialScan(/*table_rows=*/103, /*rowskips=*/105, /*limit=*/10);
+			REQUIRE(r.emitted_rows.empty());
+			REQUIRE(r.calls.size() == 1);
+			REQUIRE(r.calls[0].rowskips == 100);
+		}
+		// Table ends right at ROWSKIPS
+		{
+			auto r = SimulateSerialScan(/*table_rows=*/105, /*rowskips=*/105, /*limit=*/10);
+			REQUIRE(r.emitted_rows.empty());
+		}
+		// Table ends far before aligned_skip
+		{
+			auto r = SimulateSerialScan(/*table_rows=*/50, /*rowskips=*/105, /*limit=*/10);
+			REQUIRE(r.emitted_rows.empty());
+		}
+		// Empty table
+		{
+			auto r = SimulateSerialScan(/*table_rows=*/0, /*rowskips=*/100, /*limit=*/0);
+			REQUIRE(r.emitted_rows.empty());
+		}
+	}
+
+	SECTION("Partial tail when fewer than MAX_ROWS remain after ROWSKIPS") {
+		// Ends inside first batch after head_discard
+		REQUIRE(SimulateSerialScan(108, 105, 10).emitted_rows == ExpectedRange(108, 105, 10));
+		// Ends right on batch boundary (110)
+		REQUIRE(SimulateSerialScan(110, 105, 10).emitted_rows == ExpectedRange(110, 105, 10));
+		// Ends inside second batch (112)
+		REQUIRE(SimulateSerialScan(112, 105, 10).emitted_rows == ExpectedRange(112, 105, 10));
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 5. Partitioned scans (PARTITIONS > 1 via RfcRowWindowScheduler)
+// ---------------------------------------------------------------------------
+
+TEST_CASE("RfcRowWindowScheduler supports start_rowskips with alignment, concurrency, and INT32_MAX guard",
+          "[erpl_rfc][rowskips][partition]") {
+	SECTION("Exact multiple ROWSKIPS=100, MAX_ROWS=10, PARTITIONS=2") {
+		auto r = SimulatePartitionedScan(/*table_rows=*/500, /*rowskips=*/100, /*limit=*/10,
+		                                 /*partitions=*/2, /*main_batch_size=*/2048);
+		REQUIRE(r.emitted_rows == ExpectedRange(500, 100, 10));
+		REQUIRE_FALSE(r.calls.empty());
+		for (auto &c : r.calls) {
+			REQUIRE(c.rowskips >= 100);
+			REQUIRE((c.rowskips % c.rowcount) == 0);
+		}
+	}
+
+	SECTION("Non-multiple ROWSKIPS=105, MAX_ROWS=10, PARTITIONS=2") {
+		auto r = SimulatePartitionedScan(/*table_rows=*/500, /*rowskips=*/105, /*limit=*/10,
+		                                 /*partitions=*/2, /*main_batch_size=*/2048);
+		REQUIRE(r.emitted_rows == ExpectedRange(500, 105, 10));
+		REQUIRE_FALSE(r.calls.empty());
+		for (auto &c : r.calls) {
+			REQUIRE(c.rowskips >= 100);
+			REQUIRE((c.rowskips % c.rowcount) == 0);
+		}
+	}
+
+	SECTION("Small skip with unlimited MAX_ROWS uses bridge window + full parallel windows") {
+		auto r = SimulatePartitionedScan(/*table_rows=*/15000, /*rowskips=*/100, /*limit=*/0,
+		                                 /*partitions=*/4, /*main_batch_size=*/2048);
+		REQUIRE(r.emitted_rows == ExpectedRange(15000, 100, 0));
+		REQUIRE_FALSE(r.calls.empty());
+		bool saw_bridge = false;
+		bool saw_full_window = false;
+		for (auto &c : r.calls) {
+			REQUIRE(c.rowskips > 0);
+			REQUIRE((c.rowskips % c.rowcount) == 0);
+			if (c.rowskips == 100) {
+				saw_bridge = true;
+			}
+			if (c.rowskips >= 2048 && c.rowcount == 2048) {
+				saw_full_window = true;
+			}
+		}
+		REQUIRE(saw_bridge);
+		REQUIRE(saw_full_window);
+	}
+
+	SECTION("Large non-aligned skip across 8 workers with MAX_ROWS produces exact disjoint cover") {
+		auto r = SimulatePartitionedScan(/*table_rows=*/50000, /*rowskips=*/5005, /*limit=*/15000,
+		                                 /*partitions=*/8, /*main_batch_size=*/2048, /*window_size=*/4096);
+		REQUIRE(r.emitted_rows == ExpectedRange(50000, 5005, 15000));
+		for (auto &c : r.calls) {
+			REQUIRE(c.rowskips >= 4096);
+			REQUIRE((c.rowskips % c.rowcount) == 0);
+		}
+	}
+
+	SECTION("ROWSKIPS past EOF under PARTITIONS=4 returns 0 rows cleanly") {
+		REQUIRE(SimulatePartitionedScan(103, 105, 10, 4, 2048).emitted_rows.empty());
+		REQUIRE(SimulatePartitionedScan(50, 105, 0, 4, 2048).emitted_rows.empty());
+	}
+
+	SECTION("INT32_MAX ceiling guard in RfcRowWindowScheduler") {
+		// start_rowskips > INT32_MAX refuses immediately with ADDRESS_LIMIT
+		{
+			RfcRowWindowScheduler sched(2048, 2048, 0, kInt32Max + 1);
+			RfcRowWindowScheduler::WindowClaim c;
+			REQUIRE(sched.Claim(c) == RfcRowWindowScheduler::ClaimResult::ADDRESS_LIMIT);
+			REQUIRE(sched.Claim(c) == RfcRowWindowScheduler::ClaimResult::EXHAUSTED);
+		}
+
+		// Bounded scan ending at or past INT32_MAX finishes with EXHAUSTED once covered
+		{
+			RfcRowWindowScheduler sched(10, 10, /*max_rows=*/10, /*start_rowskips=*/kInt32Max - 7);
+			RfcRowWindowScheduler::WindowClaim c;
+			REQUIRE(sched.Claim(c) == RfcRowWindowScheduler::ClaimResult::CLAIMED);
+			REQUIRE(c.offset == 2147483640);
+			REQUIRE(c.head_discard == 0);
+			REQUIRE(c.count == 10);
+			// Next claim starts at 2147483650 == raw_end -> EXHAUSTED, not ADDRESS_LIMIT
+			REQUIRE(sched.Claim(c) == RfcRowWindowScheduler::ClaimResult::EXHAUSTED);
+		}
+
+		// Unbounded scan starting at INT32_MAX hands out final legal window then ADDRESS_LIMIT
+		{
+			RfcRowWindowScheduler sched(2048, 2048, /*max_rows=*/0, /*start_rowskips=*/kInt32Max);
+			RfcRowWindowScheduler::WindowClaim c;
+			REQUIRE(sched.Claim(c) == RfcRowWindowScheduler::ClaimResult::CLAIMED);
+			REQUIRE(c.offset == 2147481600);
+			REQUIRE(c.head_discard == 2047);
+			REQUIRE(c.count == 1);
+			REQUIRE(sched.Claim(c) == RfcRowWindowScheduler::ClaimResult::ADDRESS_LIMIT);
+		}
+	}
+}

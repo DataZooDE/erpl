@@ -1,0 +1,450 @@
+# name: test/sql/sap_read_table_rowskips.test
+# description: test optional server-side ROWSKIPS parameter on sap_read_table
+# group: [rfc]
+
+require erpl_rfc
+
+require-env ERPL_SAP_ASHOST
+
+require-env ERPL_SAP_SYSNR
+
+require-env ERPL_SAP_USER
+
+require-env ERPL_SAP_PASSWORD
+
+require-env ERPL_SAP_CLIENT
+
+require-env ERPL_SAP_LANG
+
+statement ok
+CREATE SECRET abap_trial (
+    TYPE sap_rfc,
+    ASHOST '${ERPL_SAP_ASHOST}',
+    SYSNR '${ERPL_SAP_SYSNR}',
+    CLIENT '${ERPL_SAP_CLIENT}',
+    USER '${ERPL_SAP_USER}',
+    PASSWD '${ERPL_SAP_PASSWORD}',
+    LANG '${ERPL_SAP_LANG}'
+);
+
+# ---------------------------------------------------------------------
+# Reference snapshots in SAP's GET_SORTED primary-key order.
+# /DMO/FLIGHT has 40 static rows; DD02L filtered to TABNAME LIKE 'T0%'
+# has hundreds of stable dictionary rows.
+# ---------------------------------------------------------------------
+statement ok
+CREATE TEMP TABLE flight_ref AS
+SELECT row_number() OVER () - 1 AS rn, CARRIER_ID, CONNECTION_ID, FLIGHT_DATE
+FROM sap_read_table('/DMO/FLIGHT');
+
+query I
+SELECT count(*) FROM flight_ref;
+----
+40
+
+statement ok
+CREATE TEMP TABLE dd02l_ref AS
+SELECT row_number() OVER () - 1 AS rn, TABNAME, TABCLASS, CONTFLAG
+FROM sap_read_table('DD02L', FILTER='TABNAME LIKE ''T%''', MAX_ROWS=250);
+
+query I
+SELECT count(*) FROM dd02l_ref;
+----
+250
+
+# ---------------------------------------------------------------------
+# 1. ROWSKIPS = 0: zero change to existing behavior (single & multi-col)
+# ---------------------------------------------------------------------
+query I
+WITH actual AS (
+    SELECT row_number() OVER () - 1 AS pos, CARRIER_ID
+    FROM sap_read_table('/DMO/FLIGHT', COLUMNS=['CARRIER_ID'], ROWSKIPS=0)
+),
+expected AS (
+    SELECT rn AS pos, CARRIER_ID FROM flight_ref
+)
+SELECT count(*) FROM (
+    (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)
+    UNION ALL
+    (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)
+);
+----
+0
+
+query I
+WITH actual AS (
+    SELECT row_number() OVER () - 1 AS pos, CARRIER_ID, CONNECTION_ID, FLIGHT_DATE
+    FROM sap_read_table('/DMO/FLIGHT', ROWSKIPS=0)
+),
+expected AS (
+    SELECT rn AS pos, CARRIER_ID, CONNECTION_ID, FLIGHT_DATE FROM flight_ref
+)
+SELECT count(*) FROM (
+    (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)
+    UNION ALL
+    (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)
+);
+----
+0
+
+# ---------------------------------------------------------------------
+# 2. Single-column ROWSKIPS: exact multiple, non-multiple, larger skip
+# ---------------------------------------------------------------------
+query I
+WITH actual AS (
+    SELECT row_number() OVER () - 1 AS pos, CARRIER_ID
+    FROM sap_read_table('/DMO/FLIGHT', COLUMNS=['CARRIER_ID'], ROWSKIPS=10, MAX_ROWS=5)
+),
+expected AS (
+    SELECT rn - 10 AS pos, CARRIER_ID FROM flight_ref WHERE rn >= 10 AND rn < 15
+)
+SELECT count(*) FROM (
+    (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)
+    UNION ALL
+    (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)
+);
+----
+0
+
+query I
+WITH actual AS (
+    SELECT row_number() OVER () - 1 AS pos, CARRIER_ID
+    FROM sap_read_table('/DMO/FLIGHT', COLUMNS=['CARRIER_ID'], ROWSKIPS=7, MAX_ROWS=5)
+),
+expected AS (
+    SELECT rn - 7 AS pos, CARRIER_ID FROM flight_ref WHERE rn >= 7 AND rn < 12
+)
+SELECT count(*) FROM (
+    (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)
+    UNION ALL
+    (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)
+);
+----
+0
+
+query I
+WITH actual AS (
+    SELECT row_number() OVER () - 1 AS pos, TABNAME
+    FROM sap_read_table('DD02L', COLUMNS=['TABNAME'], FILTER='TABNAME LIKE ''T%''', ROWSKIPS=100, MAX_ROWS=10)
+),
+expected AS (
+    SELECT rn - 100 AS pos, TABNAME FROM dd02l_ref WHERE rn >= 100 AND rn < 110
+)
+SELECT count(*) FROM (
+    (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)
+    UNION ALL
+    (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)
+);
+----
+0
+
+query I
+WITH actual AS (
+    SELECT row_number() OVER () - 1 AS pos, TABNAME
+    FROM sap_read_table('DD02L', COLUMNS=['TABNAME'], FILTER='TABNAME LIKE ''T%''', ROWSKIPS=105, MAX_ROWS=10)
+),
+expected AS (
+    SELECT rn - 105 AS pos, TABNAME FROM dd02l_ref WHERE rn >= 105 AND rn < 115
+)
+SELECT count(*) FROM (
+    (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)
+    UNION ALL
+    (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)
+);
+----
+0
+
+# ---------------------------------------------------------------------
+# 3. Multi-column (key-aligned) ROWSKIPS: row-by-row parity with OFFSET/LIMIT
+# ---------------------------------------------------------------------
+query I
+WITH actual AS (
+    SELECT row_number() OVER () - 1 AS pos, CARRIER_ID, CONNECTION_ID, FLIGHT_DATE
+    FROM sap_read_table('/DMO/FLIGHT', ROWSKIPS=10, MAX_ROWS=5)
+),
+expected AS (
+    SELECT rn - 10 AS pos, CARRIER_ID, CONNECTION_ID, FLIGHT_DATE
+    FROM flight_ref WHERE rn >= 10 AND rn < 15
+)
+SELECT count(*) FROM (
+    (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)
+    UNION ALL
+    (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)
+);
+----
+0
+
+query I
+WITH actual AS (
+    SELECT row_number() OVER () - 1 AS pos, CARRIER_ID, CONNECTION_ID, FLIGHT_DATE
+    FROM sap_read_table('/DMO/FLIGHT', ROWSKIPS=7, MAX_ROWS=5)
+),
+expected AS (
+    SELECT rn - 7 AS pos, CARRIER_ID, CONNECTION_ID, FLIGHT_DATE
+    FROM flight_ref WHERE rn >= 7 AND rn < 12
+)
+SELECT count(*) FROM (
+    (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)
+    UNION ALL
+    (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)
+);
+----
+0
+
+query I
+WITH actual AS (
+    SELECT row_number() OVER () - 1 AS pos, TABNAME, TABCLASS, CONTFLAG
+    FROM sap_read_table('DD02L', FILTER='TABNAME LIKE ''T%''', ROWSKIPS=100, MAX_ROWS=10)
+),
+expected AS (
+    SELECT rn - 100 AS pos, TABNAME, TABCLASS, CONTFLAG
+    FROM dd02l_ref WHERE rn >= 100 AND rn < 110
+)
+SELECT count(*) FROM (
+    (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)
+    UNION ALL
+    (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)
+);
+----
+0
+
+query I
+WITH actual AS (
+    SELECT row_number() OVER () - 1 AS pos, TABNAME, TABCLASS, CONTFLAG
+    FROM sap_read_table('DD02L', FILTER='TABNAME LIKE ''T%''', ROWSKIPS=105, MAX_ROWS=10)
+),
+expected AS (
+    SELECT rn - 105 AS pos, TABNAME, TABCLASS, CONTFLAG
+    FROM dd02l_ref WHERE rn >= 105 AND rn < 115
+)
+SELECT count(*) FROM (
+    (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)
+    UNION ALL
+    (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)
+);
+----
+0
+
+query I
+WITH actual AS (
+    SELECT row_number() OVER () - 1 AS pos, TABNAME, TABCLASS, CONTFLAG
+    FROM sap_read_table('DD02L', FILTER='TABNAME LIKE ''T%''', ROWSKIPS=107, MAX_ROWS=10)
+),
+expected AS (
+    SELECT rn - 107 AS pos, TABNAME, TABCLASS, CONTFLAG
+    FROM dd02l_ref WHERE rn >= 107 AND rn < 117
+)
+SELECT count(*) FROM (
+    (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)
+    UNION ALL
+    (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)
+);
+----
+0
+
+# Unlimited tail (MAX_ROWS omitted)
+query I
+WITH actual AS (
+    SELECT row_number() OVER () - 1 AS pos, CARRIER_ID, CONNECTION_ID, FLIGHT_DATE
+    FROM sap_read_table('/DMO/FLIGHT', ROWSKIPS=7)
+),
+expected AS (
+    SELECT rn - 7 AS pos, CARRIER_ID, CONNECTION_ID, FLIGHT_DATE
+    FROM flight_ref WHERE rn >= 7
+)
+SELECT count(*) FROM (
+    (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)
+    UNION ALL
+    (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)
+);
+----
+0
+
+# ---------------------------------------------------------------------
+# 4. Partial tail, COUNT(*) rowid path, and ROWSKIPS past EOF
+# ---------------------------------------------------------------------
+query I
+WITH actual AS (
+    SELECT row_number() OVER () - 1 AS pos, CARRIER_ID, CONNECTION_ID, FLIGHT_DATE
+    FROM sap_read_table('/DMO/FLIGHT', ROWSKIPS=35, MAX_ROWS=10)
+),
+expected AS (
+    SELECT rn - 35 AS pos, CARRIER_ID, CONNECTION_ID, FLIGHT_DATE
+    FROM flight_ref WHERE rn >= 35
+)
+SELECT count(*) FROM (
+    (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)
+    UNION ALL
+    (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)
+);
+----
+0
+
+query I
+SELECT count(*) FROM sap_read_table('/DMO/FLIGHT', ROWSKIPS=10);
+----
+30
+
+query I
+SELECT count(*) FROM sap_read_table('/DMO/FLIGHT', ROWSKIPS=40, MAX_ROWS=10);
+----
+0
+
+query I
+SELECT count(*) FROM sap_read_table('/DMO/FLIGHT', ROWSKIPS=43, MAX_ROWS=10);
+----
+0
+
+query I
+SELECT count(*) FROM sap_read_table('/DMO/FLIGHT', ROWSKIPS=1000);
+----
+0
+
+query I
+SELECT count(*) FROM sap_read_table('T000', ROWSKIPS=100);
+----
+0
+
+# ---------------------------------------------------------------------
+# 5. ROWSKIPS + PARTITIONS > 1 (multiset parity: zero drops/duplicates)
+# ---------------------------------------------------------------------
+query I
+WITH actual AS (
+    SELECT CARRIER_ID, CONNECTION_ID, FLIGHT_DATE
+    FROM sap_read_table('/DMO/FLIGHT', ROWSKIPS=7, MAX_ROWS=5, PARTITIONS=2)
+),
+expected AS (
+    SELECT CARRIER_ID, CONNECTION_ID, FLIGHT_DATE
+    FROM flight_ref WHERE rn >= 7 AND rn < 12
+)
+SELECT count(*) FROM (
+    (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)
+    UNION ALL
+    (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)
+);
+----
+0
+
+query I
+WITH actual AS (
+    SELECT TABNAME, TABCLASS, CONTFLAG
+    FROM sap_read_table('DD02L', FILTER='TABNAME LIKE ''T%''', ROWSKIPS=100, MAX_ROWS=10, PARTITIONS=2)
+),
+expected AS (
+    SELECT TABNAME, TABCLASS, CONTFLAG
+    FROM dd02l_ref WHERE rn >= 100 AND rn < 110
+)
+SELECT count(*) FROM (
+    (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)
+    UNION ALL
+    (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)
+);
+----
+0
+
+query I
+WITH actual AS (
+    SELECT TABNAME, TABCLASS, CONTFLAG
+    FROM sap_read_table('DD02L', FILTER='TABNAME LIKE ''T%''', ROWSKIPS=105, MAX_ROWS=100, PARTITIONS=2)
+),
+expected AS (
+    SELECT TABNAME, TABCLASS, CONTFLAG
+    FROM dd02l_ref WHERE rn >= 105 AND rn < 205
+)
+SELECT count(*) FROM (
+    (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)
+    UNION ALL
+    (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)
+);
+----
+0
+
+# Multi-window partitioned scan with bridge window + full parallel windows
+statement ok
+SET erpl_rfc_partition_window_rows = 2048;
+
+statement ok
+CREATE TEMP TABLE dd02l_part_ref AS
+SELECT TABNAME, TABCLASS FROM sap_read_table('DD02L', ROWSKIPS=100, MAX_ROWS=5000);
+
+query I
+SELECT count(*) FROM dd02l_part_ref;
+----
+5000
+
+statement ok
+CREATE TEMP TABLE dd02l_part_actual AS
+SELECT TABNAME, TABCLASS FROM sap_read_table('DD02L', ROWSKIPS=100, MAX_ROWS=5000, PARTITIONS=2);
+
+query I
+SELECT count(*) FROM (
+    (SELECT * FROM dd02l_part_actual EXCEPT ALL SELECT * FROM dd02l_part_ref)
+    UNION ALL
+    (SELECT * FROM dd02l_part_ref EXCEPT ALL SELECT * FROM dd02l_part_actual)
+);
+----
+0
+
+statement ok
+RESET erpl_rfc_partition_window_rows;
+
+# Past EOF under PARTITIONS=2 returns 0 rows cleanly
+query I
+SELECT count(*) FROM sap_read_table('/DMO/FLIGHT', ROWSKIPS=1000, PARTITIONS=2);
+----
+0
+
+# ---------------------------------------------------------------------
+# 6. Rescan (prepared statement executed repeatedly with ROWSKIPS)
+# ---------------------------------------------------------------------
+statement ok
+PREPARE q_rowskips AS
+WITH actual AS (
+    SELECT row_number() OVER () - 1 AS pos, CARRIER_ID, CONNECTION_ID, FLIGHT_DATE
+    FROM sap_read_table('/DMO/FLIGHT', ROWSKIPS=7, MAX_ROWS=5)
+),
+expected AS (
+    SELECT rn - 7 AS pos, CARRIER_ID, CONNECTION_ID, FLIGHT_DATE
+    FROM flight_ref WHERE rn >= 7 AND rn < 12
+)
+SELECT count(*) FROM (
+    (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)
+    UNION ALL
+    (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)
+);
+
+query I
+EXECUTE q_rowskips;
+----
+0
+
+query I
+EXECUTE q_rowskips;
+----
+0
+
+# ---------------------------------------------------------------------
+# 7. Custom READ_TABLE_FUNCTION (/SAPDS/RFC_READ_TABLE2)
+# ---------------------------------------------------------------------
+query I
+SELECT count(*) FROM sap_read_table('/DMO/FLIGHT', COLUMNS=['CARRIER_ID'], ROWSKIPS=10, MAX_ROWS=5, READ_TABLE_FUNCTION='/SAPDS/RFC_READ_TABLE2');
+----
+5
+
+query I
+SELECT count(*) FROM sap_read_table('/DMO/FLIGHT', COLUMNS=['CARRIER_ID'], ROWSKIPS=7, MAX_ROWS=5, READ_TABLE_FUNCTION='/SAPDS/RFC_READ_TABLE2');
+----
+5
+
+query I
+SELECT count(*) FROM sap_read_table('/DMO/FLIGHT', COLUMNS=['CARRIER_ID'], ROWSKIPS=1000, READ_TABLE_FUNCTION='/SAPDS/RFC_READ_TABLE2');
+----
+0
+
+# ---------------------------------------------------------------------
+# 8. INT32_MAX ceiling guard (ABAP INT4 limit)
+# ---------------------------------------------------------------------
+statement error
+SELECT * FROM sap_read_table('/DMO/FLIGHT', ROWSKIPS=2147483648);
+----
+exceeds the SAP RFC_READ_TABLE 32-bit integer limit

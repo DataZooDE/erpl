@@ -1659,11 +1659,13 @@ namespace duckdb
         return RfcType::FromTypeName(type_name, length, decimals);
     }
 
-    RfcRowWindowScheduler::RfcRowWindowScheduler(idx_t window_size_p, idx_t batch_size_p, idx_t max_rows_p)
+    RfcRowWindowScheduler::RfcRowWindowScheduler(idx_t window_size_p, idx_t batch_size_p, idx_t max_rows_p,
+                                                 idx_t start_rowskips_p)
         : batch_size(batch_size_p == 0 || batch_size_p > (idx_t)std::numeric_limits<int32_t>::max()
                          ? (idx_t)STANDARD_VECTOR_SIZE
                          : batch_size_p),
-          max_rows(max_rows_p)
+          max_rows(max_rows_p),
+          start_rowskips(start_rowskips_p)
     {
         // Clamp before rounding.  erpl_rfc_partition_window_rows is a UBIGINT the user
         // sets, and rounding a near-max value UP wraps -- a window_size of 0 would make
@@ -1684,15 +1686,91 @@ namespace duckdb
             batches = 1;
         }
         window_size = batches * batch_size;
+
+        if (start_rowskips > ceiling) {
+            start_overflow = true;
+            return;
+        }
+
+        if (max_rows > 0) {
+            has_raw_end = true;
+            if (start_rowskips > std::numeric_limits<idx_t>::max() - max_rows) {
+                raw_end = std::numeric_limits<idx_t>::max();
+            } else {
+                raw_end = start_rowskips + max_rows;
+            }
+        }
+
+        if (start_rowskips == 0) {
+            next_offset.store(0, std::memory_order_relaxed);
+            initial_window_pending.store(false, std::memory_order_relaxed);
+        } else if (start_rowskips < batch_size) {
+            // Small skip below the main batch size: hand out one initial "bridge"
+            // window starting at a positive aligned offset <= start_rowskips (with
+            // warmup up to batch_size) covering [start_rowskips, min(batch_size, raw_end)),
+            // then resume full-size parallel windows at batch_size.
+            idx_t target = (max_rows > 0 && max_rows < batch_size) ? max_rows : batch_size;
+            idx_t bridge_batch = std::min(target, start_rowskips);
+            if (bridge_batch == 0) {
+                bridge_batch = 1;
+            }
+            idx_t aligned = (start_rowskips / bridge_batch) * bridge_batch;
+            idx_t discard = start_rowskips - aligned;
+            idx_t main_start = batch_size;
+            idx_t bridge_end = (has_raw_end && raw_end < main_start) ? raw_end : main_start;
+
+            initial_claim.offset = aligned;
+            initial_claim.count = bridge_end - start_rowskips;
+            initial_claim.batch_size = bridge_batch;
+            initial_claim.head_discard = discard;
+            initial_claim.allow_warmup = true;
+            initial_window_pending.store(true, std::memory_order_relaxed);
+            next_offset.store(main_start, std::memory_order_relaxed);
+        } else {
+            // start_rowskips >= batch_size: align down to a multiple of batch_size,
+            // discard the small head remainder inside the first window only, and hand
+            // out subsequent full-size windows starting at aligned + window_size.
+            idx_t aligned = (start_rowskips / batch_size) * batch_size;
+            idx_t discard = start_rowskips - aligned;
+            idx_t first_end = aligned + window_size;
+            idx_t logical_end = (has_raw_end && raw_end < first_end) ? raw_end : first_end;
+
+            initial_claim.offset = aligned;
+            initial_claim.count = logical_end - start_rowskips;
+            initial_claim.batch_size = batch_size;
+            initial_claim.head_discard = discard;
+            initial_claim.allow_warmup = false;
+            initial_window_pending.store(true, std::memory_order_relaxed);
+            next_offset.store(first_end, std::memory_order_relaxed);
+        }
     }
 
-    RfcRowWindowScheduler::ClaimResult RfcRowWindowScheduler::Claim(idx_t &offset, idx_t &count)
+    RfcRowWindowScheduler::ClaimResult RfcRowWindowScheduler::Claim(WindowClaim &out)
     {
         if (exhausted.load(std::memory_order_acquire)) {
             return ClaimResult::EXHAUSTED;
         }
 
+        if (start_overflow) {
+            if (!exhausted.exchange(true, std::memory_order_acq_rel)) {
+                return ClaimResult::ADDRESS_LIMIT;
+            }
+            return ClaimResult::EXHAUSTED;
+        }
+
+        if (initial_window_pending.exchange(false, std::memory_order_acq_rel)) {
+            out = initial_claim;
+            return ClaimResult::CLAIMED;
+        }
+
         auto claimed = next_offset.fetch_add(window_size, std::memory_order_relaxed);
+
+        // Check MAX_ROWS termination BEFORE the INT32_MAX ceiling: if earlier windows
+        // already satisfied raw_end (e.g. a bounded scan ending near INT32_MAX), this
+        // worker has nothing left to read and must retire as EXHAUSTED, not error.
+        if (has_raw_end && claimed >= raw_end) {
+            return ClaimResult::EXHAUSTED;
+        }
 
         // ROWSKIPS is an ABAP INT4, so a window can never legitimately start beyond
         // INT32_MAX.  Stopping here also keeps next_offset from ever wrapping, which
@@ -1715,21 +1793,32 @@ namespace duckdb
             return ClaimResult::ADDRESS_LIMIT;
         }
 
-        if (max_rows > 0) {
-            if (claimed >= max_rows) {
-                return ClaimResult::EXHAUSTED;
-            }
+        idx_t count = window_size;
+        if (has_raw_end) {
             // The last window under MAX_ROWS is short.  Only the LOGICAL count
             // shrinks; the caller still requests whole batches from SAP and clips,
             // because a non-aligned ROWCOUNT is rejected server-side.
-            auto remaining = max_rows - claimed;
+            auto remaining = raw_end - claimed;
             count = remaining < window_size ? remaining : window_size;
-        } else {
-            count = window_size;
         }
 
-        offset = claimed;
+        out.offset = claimed;
+        out.count = count;
+        out.batch_size = batch_size;
+        out.head_discard = 0;
+        out.allow_warmup = false;
         return ClaimResult::CLAIMED;
+    }
+
+    RfcRowWindowScheduler::ClaimResult RfcRowWindowScheduler::Claim(idx_t &offset, idx_t &count)
+    {
+        WindowClaim claim;
+        auto res = Claim(claim);
+        if (res == ClaimResult::CLAIMED) {
+            offset = claim.offset;
+            count = claim.count;
+        }
+        return res;
     }
 
     void RfcRowWindowScheduler::ReportExhausted()
@@ -1743,20 +1832,25 @@ namespace duckdb
     }
 
     void RfcReadColumnStateMachine::SetWindow(idx_t offset, unsigned int batch_size,
-                                             unsigned int rows_in_window)
+                                             unsigned int rows_in_window,
+                                             unsigned int head_discard,
+                                             bool allow_warmup,
+                                             unsigned int max_batch_size)
     {
         window_offset = offset;
         desired_batch_size = batch_size;
-        fixed_batch_size = true;
+        fixed_batch_size = !allow_warmup;
+        head_discard_remaining = head_discard;
+        max_warmup_batch_size = max_batch_size;
 
-        // `limit` does double duty here, exactly as it does for MAX_ROWS on an
-        // unpartitioned scan: it terminates the window, it stops the batch size
-        // doubling (the warm-up is guarded by `limit == 0`, and doubling would break
-        // ROWSKIPS alignment once an offset is involved), and it makes
-        // LoadNextBatchToDuckDBColumn clip the tail when a short final window has to
-        // be over-fetched to keep ROWCOUNT batch-aligned.
+        // `limit` does double duty here: for a partitioned window it bounds the
+        // logical rows emitted by this window (always > 0), and for a serial scan
+        // with ROWSKIPS it carries the query's MAX_ROWS (0 = unlimited).
         limit = rows_in_window;
 
+        fetched_rows = 0;
+        batch_row_offset = 0;
+        last_actual_batch_size = 0;
         total_rows = 0;
         pending_records = 0;
         batch_count = 0;
@@ -2033,6 +2127,13 @@ namespace duckdb
         : active(other.active),
           row_id_column_id(other.row_id_column_id),
           desired_batch_size(other.desired_batch_size),
+          window_offset(other.window_offset),
+          fixed_batch_size(other.fixed_batch_size),
+          fetched_rows(other.fetched_rows),
+          head_discard_remaining(other.head_discard_remaining),
+          batch_row_offset(other.batch_row_offset),
+          last_actual_batch_size(other.last_actual_batch_size),
+          max_warmup_batch_size(other.max_warmup_batch_size),
           pending_records(other.pending_records),
           cardinality(other.cardinality),
           batch_count(other.batch_count),
@@ -2125,7 +2226,7 @@ namespace duckdb
     }
 
     unsigned int RfcReadColumnStateMachine::NextDesiredBatchSize(unsigned int current,
-                                                                 unsigned int total_rows_after,
+                                                                 idx_t total_rows_after,
                                                                  unsigned int max_batch_size)
     {
         if (current >= max_batch_size) {
@@ -2135,7 +2236,7 @@ namespace duckdb
         if (next_size > max_batch_size) {
             next_size = max_batch_size;
         }
-        return (total_rows_after % next_size == 0) ? next_size : current;
+        return (total_rows_after % (idx_t)next_size == 0) ? next_size : current;
     }
 
     unsigned int RfcReadColumnStateMachine::MaxBatchSizeForColumnCount(unsigned int num_columns,
@@ -2168,18 +2269,184 @@ namespace duckdb
         return cap;
     }
 
+    void RfcReadTableBindData::SetRowSkips(unsigned int n)
+    {
+        if (n > static_cast<unsigned int>(std::numeric_limits<int32_t>::max())) {
+            throw InvalidInputException(
+                "sap_read_table: ROWSKIPS (%u) exceeds the SAP RFC_READ_TABLE 32-bit integer limit (%d).",
+                n, std::numeric_limits<int32_t>::max());
+        }
+        rowskips = n;
+    }
+
+    RfcReadSkipPlan RfcReadColumnStateMachine::PlanInitialSkip(idx_t rowskips, unsigned int limit,
+                                                               unsigned int max_batch_size)
+    {
+        const auto ceiling = static_cast<idx_t>(std::numeric_limits<int32_t>::max());
+        if (rowskips > ceiling) {
+            throw InvalidInputException(
+                "sap_read_table: ROWSKIPS (%llu) exceeds the SAP RFC_READ_TABLE 32-bit integer limit (%d).",
+                (unsigned long long)rowskips, std::numeric_limits<int32_t>::max());
+        }
+
+        RfcReadSkipPlan plan;
+        if (rowskips == 0) {
+            plan.aligned_skip = 0;
+            plan.head_discard = 0;
+            plan.batch_size = (limit > 0 && limit <= MAX_BATCH_SIZE)
+                                  ? limit
+                                  : static_cast<unsigned int>(STANDARD_VECTOR_SIZE);
+            return plan;
+        }
+
+        unsigned int cap = (max_batch_size == 0 || max_batch_size > MAX_BATCH_SIZE)
+                               ? MAX_BATCH_SIZE
+                               : max_batch_size;
+        unsigned int target = (limit > 0)
+                                  ? std::min(limit, cap)
+                                  : std::min<unsigned int>(static_cast<unsigned int>(STANDARD_VECTOR_SIZE), cap);
+        unsigned int batch = static_cast<unsigned int>(std::min<idx_t>(static_cast<idx_t>(target), rowskips));
+        if (batch == 0) {
+            batch = 1;
+        }
+        idx_t aligned = (rowskips / static_cast<idx_t>(batch)) * static_cast<idx_t>(batch);
+        plan.aligned_skip = aligned;
+        plan.batch_size = batch;
+        plan.head_discard = static_cast<unsigned int>(rowskips - aligned);
+        return plan;
+    }
+
+    unsigned int RfcReadColumnStateMachine::TrimmedActualBatchSizeForOffset(unsigned int desired,
+                                                                            idx_t sap_offset,
+                                                                            idx_t raw_remaining)
+    {
+        if (raw_remaining == 0 || raw_remaining >= static_cast<idx_t>(desired)) {
+            return desired;
+        }
+        if (sap_offset == 0 || (sap_offset % raw_remaining) == 0) {
+            return static_cast<unsigned int>(raw_remaining);
+        }
+        return desired;
+    }
+
+    RfcReadBatchRequest RfcReadColumnStateMachine::NextRfcBatchRequest(const std::string &table_name) const
+    {
+        auto skip = window_offset + fetched_rows;
+        if (skip > static_cast<idx_t>(std::numeric_limits<int32_t>::max())) {
+            throw std::runtime_error(StringUtil::Format(
+                "sap_read_table cannot read past row %d of '%s': RFC_READ_TABLE's "
+                "ROWSKIPS is a 32-bit integer. Narrow the read with a WHERE clause "
+                "or MAX_ROWS.",
+                std::numeric_limits<int32_t>::max(), SanitizeForErrorMessage(table_name)));
+        }
+
+        unsigned int actual_batch_size = desired_batch_size;
+        if (!fixed_batch_size && limit > 0) {
+            idx_t emitted_remaining = (limit > total_rows) ? static_cast<idx_t>(limit - total_rows) : 0;
+            idx_t raw_remaining = static_cast<idx_t>(head_discard_remaining) + emitted_remaining;
+            actual_batch_size = TrimmedActualBatchSizeForOffset(desired_batch_size, skip, raw_remaining);
+        }
+
+        if (actual_batch_size == 0 || (skip % static_cast<idx_t>(actual_batch_size)) != 0) {
+            throw InternalException(
+                "sap_read_table internal error: unaligned ROWSKIPS=%llu / ROWCOUNT=%u",
+                (unsigned long long)skip, actual_batch_size);
+        }
+
+        return {static_cast<int32_t>(skip), static_cast<int32_t>(actual_batch_size)};
+    }
+
+    void RfcReadColumnStateMachine::ApplyExtractedBatch(unsigned int extracted_from_sap,
+                                                        unsigned int actual_batch_size)
+    {
+        batch_count += 1;
+        duck_count = 0;
+        current_batch_rows = extracted_from_sap;
+        fetched_rows += extracted_from_sap;
+
+        unsigned int discard_now = std::min(extracted_from_sap, head_discard_remaining);
+        head_discard_remaining -= discard_now;
+        batch_row_offset = discard_now;
+        unsigned int usable = extracted_from_sap - discard_now;
+        pending_records += usable;
+
+        bool short_read = (extracted_from_sap < actual_batch_size);
+        bool reached_limit = (limit > 0 && (static_cast<idx_t>(total_rows) + static_cast<idx_t>(usable) >= static_cast<idx_t>(limit)));
+
+        if (short_read || reached_limit) {
+            current_state = ReadTableStates::FINAL_LOAD_TO_DUCKDB;
+        } else if (usable == 0) {
+            current_state = ReadTableStates::EXTRACT_FROM_SAP;
+        } else {
+            current_state = ReadTableStates::LOAD_TO_DUCKDB;
+        }
+
+        if (!fixed_batch_size && current_state != ReadTableStates::FINAL_LOAD_TO_DUCKDB) {
+            unsigned int max_batch = max_warmup_batch_size > 0
+                                         ? max_warmup_batch_size
+                                         : (bind_data ? bind_data->GetEffectiveMaxBatchSize() : MAX_BATCH_SIZE);
+            unsigned int cap = max_batch;
+            if (limit > 0) {
+                idx_t emitted_after = static_cast<idx_t>(total_rows) + static_cast<idx_t>(usable);
+                idx_t raw_rem = static_cast<idx_t>(head_discard_remaining) +
+                                (limit > emitted_after ? static_cast<idx_t>(limit) - emitted_after : 0);
+                if (raw_rem < static_cast<idx_t>(cap)) {
+                    cap = static_cast<unsigned int>(raw_rem);
+                }
+            }
+            if (cap > desired_batch_size) {
+                desired_batch_size = NextDesiredBatchSize(desired_batch_size,
+                                                          window_offset + fetched_rows, cap);
+            }
+        }
+    }
+
+    bool RfcReadColumnStateMachine::NextEmitRange(idx_t &batch_start, idx_t &batch_end) const
+    {
+        if (current_batch_rows == 0) {
+            return false;
+        }
+        batch_start = static_cast<idx_t>(batch_row_offset) + static_cast<idx_t>(duck_count) * STANDARD_VECTOR_SIZE;
+        if (batch_start >= static_cast<idx_t>(current_batch_rows)) {
+            return false;
+        }
+        batch_end = std::min<idx_t>(batch_start + STANDARD_VECTOR_SIZE, static_cast<idx_t>(current_batch_rows));
+        if (limit > 0 && static_cast<idx_t>(total_rows) + (batch_end - batch_start) > static_cast<idx_t>(limit)) {
+            idx_t remaining = (limit > total_rows) ? static_cast<idx_t>(limit - total_rows) : 0;
+            batch_end = batch_start + remaining;
+        }
+        return batch_end > batch_start;
+    }
+
+    void RfcReadColumnStateMachine::AdvanceEmittedChunk(unsigned int emitted_rows)
+    {
+        cardinality = emitted_rows;
+        duck_count += 1;
+        pending_records = (pending_records >= emitted_rows) ? (pending_records - emitted_rows) : 0;
+        total_rows += emitted_rows;
+
+        if (limit > 0 && total_rows >= limit) {
+            pending_records = 0;
+            current_state = ReadTableStates::FINISHED;
+            return;
+        }
+
+        if (current_state == ReadTableStates::FINAL_LOAD_TO_DUCKDB) {
+            current_state = (pending_records > 0) ? ReadTableStates::FINAL_LOAD_TO_DUCKDB : ReadTableStates::FINISHED;
+        } else {
+            current_state = (pending_records > 0) ? ReadTableStates::LOAD_TO_DUCKDB : ReadTableStates::EXTRACT_FROM_SAP;
+        }
+    }
+
     unsigned int RfcReadColumnStateMachine::TrimmedActualBatchSize(unsigned int desired,
                                                                    unsigned int total_rows,
                                                                    unsigned int limit)
     {
-        if (limit == 0 || total_rows + desired <= limit) {
+        if (limit == 0 || total_rows >= limit) {
             return desired;
         }
-        unsigned int remaining = limit - total_rows;
-        if (remaining > 0 && (total_rows == 0 || total_rows % remaining == 0)) {
-            return remaining;
-        }
-        return desired;
+        return TrimmedActualBatchSizeForOffset(desired, static_cast<idx_t>(total_rows),
+                                               static_cast<idx_t>(limit - total_rows));
     }
 
     std::shared_ptr<RfcConnection> RfcReadColumnStateMachine::AcquireConnection()
@@ -2290,13 +2557,7 @@ namespace duckdb
         std::lock_guard<mutex> t(owning_state_machine->thread_lock);
 
         auto &current_state = owning_state_machine->current_state;
-        auto &desired_batch_size = owning_state_machine->desired_batch_size;
-        auto &pending_records = owning_state_machine->pending_records;
         auto &cardinality = owning_state_machine->cardinality;
-        auto &batch_count = owning_state_machine->batch_count;
-        auto &duck_count = owning_state_machine->duck_count;
-        auto &limit = owning_state_machine->limit;
-        auto &total_rows = owning_state_machine->total_rows;
 
         cardinality = 0;
         bool return_control_to_duck = false;
@@ -2309,81 +2570,21 @@ namespace duckdb
                 }
                 case ReadTableStates::EXTRACT_FROM_SAP: {
                     auto extracted_from_sap = ExecuteNextTableReadForColumn();
-                    batch_count += 1;
-                    duck_count = 0;
-                    pending_records += extracted_from_sap;
-
-                    current_state = (extracted_from_sap < desired_batch_size) || (limit > 0 && (total_rows + extracted_from_sap) == limit)
-                                        ? ReadTableStates::FINAL_LOAD_TO_DUCKDB
-                                        : ReadTableStates::LOAD_TO_DUCKDB;
-
-                    // Divisibility-preserving warm-up (issue #63).  See
-                    // RfcReadColumnStateMachine::NextDesiredBatchSize for the rule.
-                    if (limit == 0) {
-                        desired_batch_size = RfcReadColumnStateMachine::NextDesiredBatchSize(
-                            desired_batch_size, total_rows + extracted_from_sap,
-                            owning_state_machine->bind_data->GetEffectiveMaxBatchSize());
-                    }
+                    owning_state_machine->ApplyExtractedBatch(
+                        extracted_from_sap, owning_state_machine->last_actual_batch_size);
                     break;
                 }
-                case ReadTableStates::LOAD_TO_DUCKDB: {
-                    cardinality = LoadNextBatchToDuckDBColumn();
-                    duck_count += 1;
-                    pending_records -= cardinality;
-                    total_rows += cardinality;
-
-                    // Reaching the limit ends the read even with rows left in the SDK
-                    // batch.  LoadNextBatchToDuckDBColumn clips at `limit` and then
-                    // returns 0 for every later call, so without this pending_records
-                    // never drains and the state machine spins in LOAD_TO_DUCKDB
-                    // forever.  The unpartitioned path avoids it by trimming ROWCOUNT
-                    // to land exactly on the limit; a partitioned window cannot do that
-                    // because ROWCOUNT has to stay batch-aligned, so it over-fetches the
-                    // final batch and discards the surplus here.
-                    if (limit > 0 && total_rows >= limit) {
-                        pending_records = 0;
-                        current_state = ReadTableStates::FINISHED;
-                        // Same release FINAL_LOAD_TO_DUCKDB does: drop the cached RFC
-                        // connection so a SAP work-process reservation is not held
-                        // until query teardown, and free the SDK result buffer now.
-                        owning_state_machine->InvalidateCachedConnection();
-                        owning_state_machine->current_invocation.reset();
-                        owning_state_machine->current_table_handle = nullptr;
-                        owning_state_machine->current_batch_rows = 0;
-                        return_control_to_duck = true;
-                        break;
-                    }
-
-                    current_state = (pending_records > 0)
-                                        ? ReadTableStates::LOAD_TO_DUCKDB
-                                        : ReadTableStates::EXTRACT_FROM_SAP;
-
-                    return_control_to_duck = true;
-                    break;
-                }
+                case ReadTableStates::LOAD_TO_DUCKDB:
                 case ReadTableStates::FINAL_LOAD_TO_DUCKDB: {
-                    cardinality = LoadNextBatchToDuckDBColumn();
-                    duck_count += 1;
-                    pending_records -= cardinality;
-                    total_rows += cardinality;
-
-                    // Same clip-vs-pending_records trap as LOAD_TO_DUCKDB above.
-                    if (limit > 0 && total_rows >= limit) {
-                        pending_records = 0;
-                    }
-
-                    current_state = (pending_records > 0)
-                                        ? ReadTableStates::FINAL_LOAD_TO_DUCKDB
-                                        : ReadTableStates::FINISHED;
+                    auto emitted = LoadNextBatchToDuckDBColumn();
+                    owning_state_machine->AdvanceEmittedChunk(emitted);
 
                     if (current_state == ReadTableStates::FINISHED) {
                         // No more batches will run on this state machine — release
                         // the cached RFC connection so we don't hold a SAP work
-                        // process reservation until query teardown.
+                        // process reservation until query teardown, and drop the
+                        // last batch's SDK result buffer now (#69).
                         owning_state_machine->InvalidateCachedConnection();
-                        // Drop the last batch's SDK function handle now so its
-                        // (potentially large) result-table buffer is freed at
-                        // end-of-column instead of at query teardown (#69).
                         owning_state_machine->current_invocation.reset();
                         owning_state_machine->current_table_handle = nullptr;
                         owning_state_machine->current_batch_rows = 0;
@@ -2544,28 +2745,6 @@ namespace duckdb
         auto fields = bind_data->GetRfcReadFields((unsigned int)owning_state_machine->column_idx,
                                                   owning_state_machine->batch_aligned);
 
-        auto &desired_batch_size = owning_state_machine->desired_batch_size;
-        auto &total_rows = owning_state_machine->total_rows;
-        auto &limit = owning_state_machine->limit;
-
-        // Divisibility-aware trim — see RfcReadColumnStateMachine::TrimmedActualBatchSize.
-        // When MAX_ROWS would force a final batch with an illegal ROWCOUNT,
-        // we over-fetch and let LoadNextBatchToDuckDBColumn() clip the
-        // surplus client-side.
-        //
-        // A partitioned scan does NOT use that trim.  Its batch size is fixed for the
-        // life of the window and its offsets are multiples of it, which is what keeps
-        // ROWSKIPS % ROWCOUNT == 0 -- the server rejects anything else outright with
-        // "RFC_READ_TABLE (ROWSKIPS MOD ROWCOUNT <> 0)".  TrimmedActualBatchSize
-        // reasons from this state machine's own total_rows alone and knows nothing
-        // about the window offset, so applying it here would break alignment.  The
-        // short final window is clipped client-side instead.
-        auto actual_batch_size = owning_state_machine->window_offset > 0 ||
-                                 owning_state_machine->fixed_batch_size
-                               ? desired_batch_size
-                               : RfcReadColumnStateMachine::TrimmedActualBatchSize(
-                                     desired_batch_size, total_rows, limit);
-
         if (!bind_data->options.empty()) {
             auto options_str = StringUtil::Join(bind_data->options, bind_data->options.size(), " | ", [](auto &o) { return o; });
             ERPL_TRACE_DEBUG_DATA("sap_rfc", StringUtil::Format("sap_read_table('%s') options", table_name.c_str()), options_str);
@@ -2574,28 +2753,16 @@ namespace duckdb
         auto args = ArgBuilder();
         args.Add("QUERY_TABLE", Value(table_name));
 
-        // RFC_READ_TABLE requires ROWSKIPS % ROWCOUNT == 0 server-side.
-        // We satisfy that by only doubling desired_batch_size when
-        // total_rows is divisible by the new size, so total_rows is
-        // always a valid (multiple-of-current-ROWCOUNT) offset.
-        // ROWSKIPS is this window's start plus what the window has already read.
-        // For an unpartitioned scan window_offset is 0 and this is the old
-        // behaviour exactly.
-        //
-        // The parameter is an ABAP INT4, so refuse rather than wrap.  A silent
-        // wrap would re-read an earlier range and duplicate rows -- the worst
-        // possible failure here, and one partitioning makes reachable because a
-        // worker can start at a large offset without having read its way there.
-        auto skip = (idx_t)owning_state_machine->window_offset + (idx_t)total_rows;
-        if (skip > (idx_t)std::numeric_limits<int32_t>::max()) {
-            throw std::runtime_error(StringUtil::Format(
-                "sap_read_table cannot read past row %d of '%s': RFC_READ_TABLE's "
-                "ROWSKIPS is a 32-bit integer. Narrow the read with a WHERE clause "
-                "or MAX_ROWS.",
-                std::numeric_limits<int32_t>::max(), SanitizeForErrorMessage(table_name)));
-        }
-        args.Add("ROWSKIPS", Value::CreateValue<int32_t>((int32_t)skip));
-        args.Add("ROWCOUNT", Value::CreateValue<int32_t>(actual_batch_size));
+        // RFC_READ_TABLE requires ROWSKIPS % ROWCOUNT == 0 server-side and ROWSKIPS
+        // is an ABAP INT4. NextRfcBatchRequest computes the aligned (ROWSKIPS, ROWCOUNT)
+        // pair and guards the 32-bit integer ceiling loudly.
+        auto req = owning_state_machine->NextRfcBatchRequest(table_name);
+        owning_state_machine->last_actual_batch_size = static_cast<unsigned int>(req.rowcount);
+        args.Add("ROWSKIPS", Value::CreateValue<int32_t>(req.rowskips));
+        args.Add("ROWCOUNT", Value::CreateValue<int32_t>(req.rowcount));
+        ERPL_TRACE_DEBUG("sap_rfc", StringUtil::Format(
+            "sap_read_table('%s') RFC call: ROWSKIPS=%d ROWCOUNT=%d",
+            table_name.c_str(), req.rowskips, req.rowcount));
 
         if (desc.HasParam("GET_SORTED")) {
             args.Add("GET_SORTED", Value("X"));
@@ -2823,23 +2990,16 @@ namespace duckdb
     unsigned int RfcReadColumnTask::LoadNextBatchToDuckDBColumn()
     {
         auto sm = owning_state_machine;
-        auto &duck_count = sm->duck_count;
-        auto &total_rows = sm->total_rows;
-        auto &limit = sm->limit;
+        sm->chunk_keys.clear();
 
         auto table_handle = sm->current_table_handle;
-        auto batch_rows = sm->current_batch_rows;
-        if (batch_rows == 0 || table_handle == nullptr) {
+        if (sm->current_batch_rows == 0 || table_handle == nullptr) {
             return 0;
         }
 
-        idx_t batch_start = (idx_t)duck_count * STANDARD_VECTOR_SIZE;
-        if (batch_start >= batch_rows) {
+        idx_t batch_start = 0, batch_end = 0;
+        if (!sm->NextEmitRange(batch_start, batch_end)) {
             return 0;
-        }
-        idx_t batch_end = std::min<idx_t>(batch_start + STANDARD_VECTOR_SIZE, batch_rows);
-        if (limit > 0 && total_rows + (batch_end - batch_start) > limit) {
-            batch_end = batch_start + (limit - total_rows);
         }
 
         // Hoist per-cell lookups out of the loop.  rfc_type is the column's
@@ -2852,7 +3012,6 @@ namespace duckdb
 
         RFC_ERROR_INFO error_info;
         idx_t row_idx = 0;
-        sm->chunk_keys.clear();
         if (sm->batch_aligned && !is_row_id) {
             // Key-aligned batch (RfcReadRowAlignment): rows in key order, the value cut
             // out of the row at the offset the reader reported.
