@@ -101,6 +101,7 @@ bool GetRfcStrictTypeCheck();
 
         public:
             bool IsStringType() const;
+            RFCTYPE GetTypeId() const { return _rfc_type; }
             // The row type of a TABLES parameter -- public so a caller that defers the
             // conversion can still declare the right (empty) LIST type for it.
             LogicalType CreateDuckDbTypeForRfcTable();

@@ -656,7 +656,8 @@ namespace duckdb
         const std::string &configured_delimiter,
         const std::string &col_name,
         const std::string &table_name,
-        const std::string &function_source)
+        const std::string &function_source,
+        bool extended)
     {
         ReadCallPlan plan;
         plan.function_name = desc.function_name;
@@ -677,6 +678,19 @@ namespace duckdb
             if (plan.delimiter.empty()) {
                 plan.delimiter = kDefaultReadTableDelimiter;
             }
+        } else if ((extended || rfc_type.GetTypeId() == RFCTYPE_BYTE) && RfcExtendedOutput::IsAvailable(desc)) {
+            plan.use_et_data = true;
+            plan.data_path = "/ET_DATA";
+            plan.delimiter = RfcExtendedOutput::SEPARATOR;
+        } else if (rfc_type.GetTypeId() == RFCTYPE_BYTE && desc.function_name == "RFC_READ_TABLE" &&
+                   desc.result_path == "/DATA") {
+            // Half a GUID looks like a value and joins like one; refuse it as the
+            // STRING columns above are refused.
+            throw InvalidInputException(
+                "Cannot read binary column '%s' of table '%s': RFC_READ_TABLE on this system returns only the "
+                "first half of its bytes. Apply SAP Note 2246160 (USE_ET_DATA_4_RETURN), configure a reader "
+                "function that returns the whole value, or leave the column out.",
+                SanitizeForErrorMessage(col_name), SanitizeForErrorMessage(table_name));
         } else {
             plan.data_path = desc.result_path;
             if (plan.data_path == "/ET_DATA") {
@@ -687,6 +701,90 @@ namespace duckdb
             }
         }
         return plan;
+    }
+
+    bool RfcExtendedOutput::IsAvailable(const ReadTableFunctionDescriptor &desc)
+    {
+        return desc.result_path == "/DATA" && desc.supports_et_data_switch && desc.HasParam("DELIMITER");
+    }
+
+    bool RfcExtendedOutput::Carries(const RfcType &type)
+    {
+        switch (type.GetTypeId()) {
+            case RFCTYPE_CHAR:
+            case RFCTYPE_NUM:
+            case RFCTYPE_DATE:
+            case RFCTYPE_TIME:
+            case RFCTYPE_BCD:
+            case RFCTYPE_BYTE:
+            case RFCTYPE_INT:
+            case RFCTYPE_INT1:
+            case RFCTYPE_INT2:
+            case RFCTYPE_INT8:
+            case RFCTYPE_FLOAT:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    std::string RfcExtendedOutput::CellText(const RfcType &type, const std::string &cell)
+    {
+        switch (type.GetTypeId()) {
+            case RFCTYPE_INT:
+            case RFCTYPE_INT1:
+            case RFCTYPE_INT2:
+            case RFCTYPE_INT8: {
+                // '32.768-', '32,768-' or '32 768-': an integer has no decimals, so
+                // whatever is neither digit nor sign separates thousands.
+                std::string text;
+                for (auto c : cell) {
+                    if ((c >= '0' && c <= '9') || c == '-' || c == '+') {
+                        text += c;
+                    }
+                }
+                return text;
+            }
+            case RFCTYPE_FLOAT:
+                // ' 1,4285714285714285E-01': always one digit before the decimal sign.
+                return StringUtil::Replace(cell, ",", ".");
+            default:
+                return cell;
+        }
+    }
+
+    std::string RfcExtendedOutput::KeyText(const RfcType &type, const std::string &cell)
+    {
+        switch (type.GetTypeId()) {
+            case RFCTYPE_INT:
+            case RFCTYPE_INT1:
+            case RFCTYPE_INT2:
+            case RFCTYPE_INT8:
+            case RFCTYPE_BCD: {
+                // Right-justified, as in DATA: '999' sorts before '1000'. The rows a
+                // MAX_ROWS or ROWSKIPS cuts off are cut in key order.
+                auto text = CellText(type, cell);
+                constexpr size_t width = 48;
+                return text.size() < width ? std::string(width - text.size(), ' ') + text : text;
+            }
+            default:
+                return cell;
+        }
+    }
+
+    bool RfcExtendedOutput::Split(const std::string &row, idx_t field_count, std::vector<std::string> &cells)
+    {
+        cells.clear();
+        size_t start = 0;
+        while (true) {
+            auto end = row.find(SEPARATOR[0], start);
+            cells.push_back(row.substr(start, end == std::string::npos ? std::string::npos : end - start));
+            if (end == std::string::npos) {
+                break;
+            }
+            start = end + 1;
+        }
+        return cells.size() == field_count;
     }
 
     ReadTableFunctionDescriptor ReadTableFunctionDescriptor::Inspect(
@@ -947,6 +1045,7 @@ namespace duckdb
         // The key the per-column reads are aligned by (RfcReadRowAlignment). The client
         // is the same on every row of one read, so it is left out.
         align_key_fields.clear();
+        align_key_types.clear();
         align_key_width = 0;
         for (auto &fm : available_fields) {
             auto helper = ValueHelper(fm);
@@ -954,6 +1053,7 @@ namespace duckdb
                 continue;
             }
             align_key_fields.push_back(helper["FIELDNAME"].ToString());
+            align_key_types.push_back(GetRfcTypeForFieldMeta(fm));
             align_key_width += output_width(fm) + 1;
         }
 
@@ -1032,15 +1132,27 @@ namespace duckdb
         // FIELDS' offsets do not locate anything; ET_DATA rows are not cut at offsets
         // either. Also not possible: no key; STRING/XSTRING columns; a column that with
         // the key does not fit DATA's 512 characters.
+        //
+        // A RAW column or key needs RfcExtendedOutput, which has neither offsets nor that
+        // width limit. It spells keys differently from DATA, so every column of the scan
+        // goes through it. If a column's type cannot: a RAW column still does, alone, and
+        // the scan is not aligned; with only the key RAW, DATA and half the key it is.
         align_rows = false;
+        extended_rows = false;
         idx_t data_columns = 0;
         bool all_fit = true;
+        bool any_raw_column = false;
+        bool all_carried = true;
         auto desc = read_table_descriptor;
         for (auto &column_id : column_ids) {
             if (IsRowIdColumnId(column_id)) {
                 continue;
             }
             data_columns++;
+            if (column_id < column_types.size()) {
+                any_raw_column |= column_types[column_id].GetTypeId() == RFCTYPE_BYTE;
+                all_carried &= RfcExtendedOutput::Carries(column_types[column_id]);
+            }
             if (column_id >= column_types.size() || column_types[column_id].IsStringType()) {
                 all_fit = false;
             } else if (column_widths[column_id] + 1 + align_key_width > 512) {
@@ -1049,6 +1161,18 @@ namespace duckdb
         }
         if (!desc || desc->result_path != "/DATA") {
             all_fit = false;
+        }
+        bool any_raw_key = std::any_of(align_key_types.begin(), align_key_types.end(),
+                                       [](const RfcType &type) { return type.GetTypeId() == RFCTYPE_BYTE; });
+        if ((any_raw_column || any_raw_key) && desc && RfcExtendedOutput::IsAvailable(*desc)) {
+            if (data_columns >= 2 && !align_key_fields.empty() && all_carried) {
+                align_rows = true;
+                extended_rows = true;
+                return;
+            }
+            if (any_raw_column) {
+                return;
+            }
         }
         align_rows = data_columns >= 2 && !align_key_fields.empty() && all_fit;
     }
@@ -2674,8 +2798,12 @@ namespace duckdb
 
                 auto desc_snapshot = bind_data->GetReadTableDescriptor();
                 auto col_name = bind_data->GetRfcColumnNames()[owning_state_machine->column_idx];
-                auto plan = PlanReadCall(*desc_snapshot, rfc_type, read_table_delimiter,
-                                         col_name, bind_data->table_name, bind_data->GetReadTableFunctionSource());
+                // count(*) reads the first column only to count its rows: half a GUID will do.
+                auto plan_type = owning_state_machine->row_id_column_id && rfc_type.GetTypeId() == RFCTYPE_BYTE
+                                     ? RfcType::FromTypeName("CHAR", 1, 0) : rfc_type;
+                auto plan = PlanReadCall(*desc_snapshot, plan_type, read_table_delimiter,
+                                         col_name, bind_data->table_name, bind_data->GetReadTableFunctionSource(),
+                                         bind_data->ReadsExtended() && !owning_state_machine->row_id_column_id);
                 use_et_data = plan.use_et_data;
                 data_path = plan.data_path;
                 read_table_function = plan.function_name;
@@ -2763,9 +2891,12 @@ namespace duckdb
         // Two or more columns: carry the key fields so the batches can be aligned
         // (RfcReadRowAlignment; see ActivateColumns for when a scan is aligned).
         owning_state_machine->batch_aligned =
-            bind_data->AlignsRows() && !use_et_data && !owning_state_machine->row_id_column_id;
+            bind_data->AlignsRows() && use_et_data == bind_data->ReadsExtended() &&
+            !owning_state_machine->row_id_column_id;
+        owning_state_machine->batch_extended = owning_state_machine->batch_aligned && use_et_data;
         auto fields = bind_data->GetRfcReadFields((unsigned int)owning_state_machine->column_idx,
                                                   owning_state_machine->batch_aligned);
+        owning_state_machine->batch_field_count = fields.size();
 
         if (!bind_data->options.empty()) {
             auto options_str = StringUtil::Join(bind_data->options, bind_data->options.size(), " | ", [](auto &o) { return o; });
@@ -2899,9 +3030,87 @@ namespace duckdb
         return rows;
     }
 
-    // Reads where the reader put each requested field (FIELDS: OFFSET, LENGTH, in
-    // characters), cuts every row's key out of the batch and orders the batch by it.
+    // One row of the batch, split into its cells: the column's own, then the keys'.
+    std::vector<std::string> RfcReadColumnTask::ReadExtendedRow(unsigned int row_number)
+    {
+        auto sm = owning_state_machine;
+        RFC_ERROR_INFO error_info;
+        if (RfcMoveTo(sm->current_table_handle, row_number, &error_info) != RFC_OK) {
+            throw std::runtime_error(StringUtil::Format("Failed to move to row %d: %s: %s", (int)row_number,
+                                                        rfcrc2std(error_info.code), uc2std(error_info.message)));
+        }
+        auto row = RfcGetCurrentRow(sm->current_table_handle, &error_info);
+        auto line = sm->wa_field_type->ConvertRfcValueFromContainer(row, sm->wa_field_name);
+        std::vector<std::string> cells;
+        if (!RfcExtendedOutput::Split(line.IsNull() ? std::string() : line.ToString(), sm->batch_field_count, cells)) {
+            throw InvalidInputException(
+                "sap_read_table('%s'): a value holds the control character U+001F, which separates the fields of a "
+                "row, so the row cannot be read. Leave out the column that holds it.",
+                SanitizeForErrorMessage(sm->bind_data->table_name));
+        }
+        return cells;
+    }
+
+    void RfcReadColumnTask::ReadExtendedKeys(unsigned int rows)
+    {
+        auto sm = owning_state_machine;
+        auto column_name = sm->bind_data->GetRfcColumnNames()[sm->column_idx];
+        auto &key_fields = sm->bind_data->GetAlignKeyFields();
+        auto &key_types = sm->bind_data->GetAlignKeyTypes();
+        sm->batch_keys.reserve(rows);
+        for (unsigned int i = 0; i < rows; i++) {
+            auto cells = ReadExtendedRow(i);
+            std::string key;
+            // The order GetRfcReadFields asked for: a key that is the column itself is not repeated.
+            idx_t next = 1;
+            for (idx_t k = 0; k < key_fields.size(); k++) {
+                auto &cell = key_fields[k] == column_name ? cells[0] : cells[next++];
+                key += RfcExtendedOutput::KeyText(key_types[k], cell);
+                key += '\x1f';
+            }
+            sm->batch_keys.push_back(std::move(key));
+        }
+    }
+
+    // Cuts every row's key out of the batch, orders the batch by it, and refuses a key
+    // that repeats.
     void RfcReadColumnTask::ResolveRowAlignment(RFC_FUNCTION_HANDLE fh, unsigned int rows)
+    {
+        auto sm = owning_state_machine;
+        auto bind_data = sm->bind_data;
+        auto &table_name = bind_data->table_name;
+
+        bool key_cut = false;
+        if (sm->batch_extended) {
+            ReadExtendedKeys(rows);
+        } else {
+            key_cut = ReadFixedWidthKeys(fh, rows);
+        }
+        sm->batch_order = RfcReadRowAlignment::KeyOrder(sm->batch_keys);
+        // Without RfcExtendedOutput only half of a RAW key is there, and halves repeat
+        // although the keys do not. SAP sorted the rows by the whole key, and KeyOrder is
+        // stable, so rows with equal halves keep that order in every column.
+        if (rows == 0 || (key_cut && bind_data->ReadTableHasParam("GET_SORTED"))) {
+            return;
+        }
+        auto duplicate = RfcReadRowAlignment::FirstDuplicate(sm->batch_keys, sm->batch_order);
+        if (duplicate != DConstants::INVALID_INDEX) {
+            throw InvalidInputException(RfcReadRowAlignment::DuplicateKeyMessage(
+                table_name, sm->batch_keys[sm->batch_order[duplicate]]));
+        }
+        // The same across the boundary to the batch before. fetched_rows is 0 for the
+        // first batch of a scan or window, whatever an earlier one left behind.
+        auto &first_key = sm->batch_keys[sm->batch_order.front()];
+        if (sm->fetched_rows > 0 && sm->has_last_key && sm->last_key == first_key) {
+            throw InvalidInputException(RfcReadRowAlignment::DuplicateKeyMessage(table_name, first_key));
+        }
+        sm->last_key = sm->batch_keys[sm->batch_order.back()];
+        sm->has_last_key = true;
+    }
+
+    // Reads where the reader put each requested field (FIELDS: OFFSET, LENGTH, in
+    // characters) and cuts every row's key out of the batch.
+    bool RfcReadColumnTask::ReadFixedWidthKeys(RFC_FUNCTION_HANDLE fh, unsigned int rows)
     {
         auto sm = owning_state_machine;
         auto bind_data = sm->bind_data;
@@ -2978,8 +3187,14 @@ namespace duckdb
         sm->value_offset = value_slice.first;
         sm->value_length = value_slice.second;
         sm->key_slices.clear();
-        for (auto &key : bind_data->GetAlignKeyFields()) {
-            sm->key_slices.push_back(find(key));
+        bool key_cut = false;
+        auto &key_fields = bind_data->GetAlignKeyFields();
+        auto &key_types = bind_data->GetAlignKeyTypes();
+        for (idx_t i = 0; i < key_fields.size(); i++) {
+            sm->key_slices.push_back(find(key_fields[i]));
+            // A RAW field's hex text needs two characters per byte.
+            key_cut |= key_types[i].GetTypeId() == RFCTYPE_BYTE &&
+                       sm->key_slices.back().second < 2 * key_types[i].GetLength();
         }
 
         auto wa_len = sm->wa_field_type->GetLength();
@@ -3006,23 +3221,7 @@ namespace duckdb
             }
             sm->batch_keys.push_back(std::move(key));
         }
-        sm->batch_order = RfcReadRowAlignment::KeyOrder(sm->batch_keys);
-        if (rows == 0) {
-            return;
-        }
-        auto duplicate = RfcReadRowAlignment::FirstDuplicate(sm->batch_keys, sm->batch_order);
-        if (duplicate != DConstants::INVALID_INDEX) {
-            throw InvalidInputException(RfcReadRowAlignment::DuplicateKeyMessage(
-                table_name, sm->batch_keys[sm->batch_order[duplicate]]));
-        }
-        // The same across the boundary to the batch before. total_rows is 0 for the first
-        // batch of a scan or window, whatever an earlier one left behind.
-        auto &first_key = sm->batch_keys[sm->batch_order.front()];
-        if (sm->total_rows > 0 && sm->has_last_key && sm->last_key == first_key) {
-            throw InvalidInputException(RfcReadRowAlignment::DuplicateKeyMessage(table_name, first_key));
-        }
-        sm->last_key = sm->batch_keys[sm->batch_order.back()];
-        sm->has_last_key = true;
+        return key_cut;
     }
 
     unsigned int RfcReadColumnTask::LoadNextBatchToDuckDBColumn()
@@ -3050,6 +3249,15 @@ namespace duckdb
 
         RFC_ERROR_INFO error_info;
         idx_t row_idx = 0;
+        if (sm->batch_extended && !is_row_id) {
+            for (idx_t i = batch_start; i < batch_end; ++i, ++row_idx) {
+                auto sdk_row = sm->batch_order[i];
+                auto cell = RfcExtendedOutput::CellText(rfc_type, ReadExtendedRow(sdk_row)[0]);
+                current_column_output.SetValue(row_idx, ParseCsvValue(rfc_type, Value(cell)));
+                sm->chunk_keys.push_back(sm->batch_keys[sdk_row]);
+            }
+            return row_idx;
+        }
         if (sm->batch_aligned && !is_row_id) {
             // Key-aligned batch (RfcReadRowAlignment): rows in key order, the value cut
             // out of the row at the offset the reader reported.

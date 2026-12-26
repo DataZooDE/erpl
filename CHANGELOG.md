@@ -52,6 +52,11 @@ LOAD erpl;
   table of a BW DataStore object with non-cumulative key figures, some views), values of different rows ended up
   in one row, without an error. Such a read of two or more columns now fails and names the ways out: a filter
   that leaves one row per key, a single column, or ODP.
+- **[rfc]** **`sap_read_table` returns whole GUIDs.** `RFC_READ_TABLE`'s fixed-width output holds only half of a `RAW`
+  value, so a `RAW(16)` column came back with 8 of its 16 bytes, and joins on it could match the wrong rows. Reads that
+  involve a `RAW` column or key now use the function's second output (SAP Note 2246160), where rows are matched by the
+  whole key. In these reads the smallest `INT2`/`INT4`/`INT8` value no longer fails with `*768-`, and `FLTP` has all its
+  digits. Without the note a `RAW` column is an error that names the note, no longer half a value.
 - **[bics]** **A formula of a BW query that divides by zero is NULL.** It was `0.0`, which BW sends along with the
   mark that there is no value; BW's own front ends show `X`.
 - **[bics]** **A prepared `sap_bics_result` keeps its settings when the session was opened again.** The cell budget and

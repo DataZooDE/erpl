@@ -230,13 +230,40 @@ namespace duckdb
 		bool use_et_data = false;
 	};
 
+	// RFC_READ_TABLE's second output, ET_DATA (USE_ET_DATA_4_RETURN, SAP Note 2246160).
+	//
+	// DATA is one fixed-width line per row and gives RAW(n) only n characters, half of
+	// its 2n hex digits: a GUID arrives as its first 8 bytes. That is a wrong value, and
+	// as a key it no longer tells rows apart. ET_DATA carries every byte. Its rows are
+	// joined by a separator instead of padded, and numbers follow the SAP user's
+	// notation (3132 is '3.132'), so it is used only where bytes are involved.
+	struct RfcExtendedOutput {
+		// Joins the fields of a row. A control character, because CHAR data can hold any
+		// printable one; ReadTable's configured delimiter is for the reader's DATA.
+		static constexpr const char *SEPARATOR = "\x1f";
+		// Whether this reader has the switch. Readers whose only output is ET_DATA or a
+		// TBLOUTxxxx have none and are read as before.
+		static bool IsAvailable(const ReadTableFunctionDescriptor &desc);
+		// Whether a cell of this type can be read back from ET_DATA whatever notation the
+		// SAP user has. Not DECFLOAT ('1.234' is 1234 or 1.234) nor UTCLONG (date format).
+		static bool Carries(const RfcType &type);
+		// The cell as DATA would spell it, for ConvertCsvValue.
+		static std::string CellText(const RfcType &type, const std::string &cell);
+		// The cell as part of a row's key: numbers in numeric order.
+		static std::string KeyText(const RfcType &type, const std::string &cell);
+		// Splits a row into exactly `field_count` cells; false when it has more or fewer.
+		static bool Split(const std::string &row, idx_t field_count, std::vector<std::string> &cells);
+	};
+
+	// `extended`: this scan reads every column through RfcExtendedOutput.
 	ReadCallPlan PlanReadCall(
 		const ReadTableFunctionDescriptor &desc,
 		const RfcType &rfc_type,
 		const std::string &configured_delimiter,
 		const std::string &col_name = "",
 		const std::string &table_name = "",
-		const std::string &function_source = "");
+		const std::string &function_source = "",
+		bool extended = false);
 
 	class RfcReadTableBindData : public TableFunctionData
     {
@@ -272,6 +299,9 @@ namespace duckdb
 			// them (see RfcReadRowAlignment and ActivateColumns): all or none of the columns.
 			bool AlignsRows() const { return align_rows; }
 			const std::vector<std::string> &GetAlignKeyFields() const { return align_key_fields; }
+			const std::vector<RfcType> &GetAlignKeyTypes() const { return align_key_types; }
+			// Whether this execution reads all its columns through RfcExtendedOutput.
+			bool ReadsExtended() const { return extended_rows; }
 			// Fails the scan if the active, key-aligned machines' last chunks do not
 			// carry the same keys in the same order.
 			void VerifyRowAlignment(std::vector<RfcReadColumnStateMachine> &machines);
@@ -362,9 +392,12 @@ namespace duckdb
 			// The table's key fields without the client, and their summed width plus one
 			// delimiter each. Empty: the table has no key and rows cannot be aligned.
 			std::vector<std::string> align_key_fields;
+			std::vector<RfcType> align_key_types;
 			unsigned int align_key_width = 0;
 			// Per execution (ActivateColumns): two or more data columns are read.
 			bool align_rows = false;
+			// Per execution: the aligned rows involve a RAW column or key (RfcExtendedOutput).
+			bool extended_rows = false;
 			// Columns whose DDIC type is CLNT.  RFC_READ_TABLE's OPTIONS parser rejects
 			// any clause naming the client field, so these are never pushed.
 			std::set<std::string> client_columns;
@@ -661,6 +694,10 @@ namespace duckdb
 			// offsets the reader reported in FIELDS (in characters); batch_order puts the
 			// batch into key order and chunk_keys holds the keys of the rows emitted last.
 			bool batch_aligned = false;
+			// The aligned batch came through RfcExtendedOutput: `batch_field_count` cells per
+			// row, the column's own first, instead of offsets.
+			bool batch_extended = false;
+			idx_t batch_field_count = 0;
 			unsigned int value_offset = 0;
 			unsigned int value_length = 0;
 			std::vector<std::pair<unsigned int, unsigned int>> key_slices;
@@ -723,6 +760,11 @@ namespace duckdb
 			// /TBLOUTxxxx size-bucket fallback used by /SAPDS RFC_READ_TABLE2.
 			unsigned int ResolveResultTable(std::shared_ptr<RfcInvocation> invocation, std::string data_path);
 			void ResolveRowAlignment(RFC_FUNCTION_HANDLE fh, unsigned int rows);
+			// Fill batch_keys from fixed-width rows / from RfcExtendedOutput rows. The former
+			// returns whether SAP cut a RAW key field.
+			bool ReadFixedWidthKeys(RFC_FUNCTION_HANDLE fh, unsigned int rows);
+			void ReadExtendedKeys(unsigned int rows);
+			std::vector<std::string> ReadExtendedRow(unsigned int row_number);
 
 			unsigned int LoadNextBatchToDuckDBColumn();
 			Value ParseCsvValue(const RfcType &rfc_type, const Value &orig) const;

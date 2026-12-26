@@ -112,6 +112,16 @@ The key must identify a row. Some tables declare one that repeats: the active ta
 DataStore object with non-cumulative key figures (`/BIC/A<name>2`), or a view. Reading two or
 more columns of such a table fails with "several rows have the same key". Add a filter that
 leaves one row per key, read a single column, or extract the data with ODP.
+
+**Binary columns and keys (GUIDs) are read whole.** `RFC_READ_TABLE`'s fixed-width output has only
+the first half of a `RAW` value, 8 of a GUID's 16 bytes. A read that involves a `RAW` column, or two
+or more columns of a table with a `RAW` key, therefore uses the function's second output
+(`USE_ET_DATA_4_RETURN`, SAP Note 2246160). Columns are still read in parallel and matched by key.
+On a system without that note, reading a `RAW` column fails with "RFC_READ_TABLE on this system
+returns only the first half of its bytes": apply the note, use another reader function, or leave the
+column out. The other columns of such a table can be read; SAP's sort order then keeps rows with
+equal half keys together, and a key that really repeats is not noticed.
+
 This applies to readers with `RFC_READ_TABLE`'s fixed-width `DATA` layout: `RFC_READ_TABLE`
 itself and Z wrappers around it. Some reads are not covered and are still put side by side by
 position, as before:
@@ -119,6 +129,7 @@ position, as before:
 - reads through `/SAPDS/RFC_READ_TABLE*` or another `TBLOUTxxxx`/`ET_DATA` reader. Their rows
   are not padded to fixed offsets, and they have no `GET_SORTED`;
 - reads that include a `STRING`/`XSTRING` column;
+- reads that include a `RAW` column together with a `DECFLOAT` or `UTCLONG` one;
 - reads where a column together with the key does not fit `DATA`'s 512 characters.
 
 A row-count mismatch between the column reads still fails the query in these cases too.
@@ -2530,8 +2541,9 @@ Notes:
 - BCD precision is capped at DuckDB's `DECIMAL(38)` maximum; SAP fields wider
   than `DEC(20)` will be reported with `precision=38` and scale clamped to it.
 - **Raw byte columns in `sap_read_table`**: `RFC_READ_TABLE` cannot carry binary
-  data, so it spells `RAW` / `LRAW` / `RAWSTRING` / `RSTR` columns out as hex text
-  in its character `DATA` line. ERPL decodes that back into the bytes it stands
+  data, so it spells `RAW` / `LRAW` / `RAWSTRING` / `RSTR` columns out as hex text.
+  Its `DATA` line has room for only half of a `RAW` value, so ERPL reads these
+  columns from `ET_DATA`, which has all of it. ERPL decodes that back into the bytes it stands
   for, so the BLOB holds the payload and `octet_length()` is the true byte count.
   An empty raw column arrives as the field delimiter and is reported as `NULL`.
   Before v2026.08.18 the hex text was stored verbatim, which doubled
