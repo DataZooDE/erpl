@@ -287,7 +287,7 @@ SELECT count(*) FROM sap_read_table('T000', ROWSKIPS = 1, MAX_ROWS = 1);
 
 # --- views that have a key, and that SAP refuses to sort all the same --------------------
 
-# About every tenth view of a system: the ones whose fields are all key fields. These are SAP's.
+# The ones whose fields are all key fields, about one in six of the views in the database. These are SAP's.
 query II
 SELECT count(*), string_agg(WEEKDAY, '' ORDER BY WEEKDAY) FROM sap_read_table('IWEEKDAY');
 ----

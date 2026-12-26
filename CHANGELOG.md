@@ -54,9 +54,9 @@ LOAD erpl;
   a BW DataStore object with non-cumulative key figures, some views), values of different rows ended up in one
   row, and a single column lost some rows and repeated others, all without an error. Such a read now goes on with
   whole rows. With `ROWSKIPS` or `PARTITIONS` it is an error.
-- **[rfc]** **`sap_read_table` reads views that SAP cannot sort.** That is about a tenth of a system's views: those
-  without a key, and those whose fields are all key fields. Every read failed with `ORDER BY PRIMARY KEY`, even of
-  one column. They are now read in a single call.
+- **[rfc]** **`sap_read_table` reads views that SAP cannot sort:** those without a key, and those whose fields are all
+  key fields, which many of SAP's own are. Every read failed with `ORDER BY PRIMARY KEY`, even of one column. They are
+  now read in a single call.
 - **[rfc]** **`sap_read_table` reads several columns of a table with a text in its key** (`SSTRING`, `STRING`). SAP
   leaves such a field out of its fixed-width output, so the rows could not be matched and the read failed.
 - **[rfc]** **Reads with a `STRING` column, or one of more than 512 characters with the key, are matched by key** like

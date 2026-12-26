@@ -114,8 +114,7 @@ declare one that does not: the active table of a BW DataStore object with non-cu
 figures (`/BIC/A<name>2`), or a view. When the column reads meet two rows with the same key, the
 read goes on with whole rows, all columns in one call instead of in parallel, and no row is mixed,
 lost or repeated. Some views SAP cannot sort at all: those with no key besides the client, and those
-whose fields are all key fields, about a tenth of a system's views. They are read whole in a single
-call.
+whose fields are all key fields, which many of SAP's own are. They are read whole in a single call.
 `WHOLE_ROWS = true` reads whole rows without trying the columns first, `false` never does. Limits:
 - `PARTITIONS` and `ROWSKIPS` count rows in key order, which is not defined among rows with the
   same key. If the key repeats, such a read fails with "several rows have the same key". With
