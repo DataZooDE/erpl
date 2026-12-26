@@ -349,3 +349,16 @@ query II
 SELECT (SELECT max(length(SOURCE)) > 512 FROM texts_rows)::VARCHAR, rows_differing FROM differing('texts_columns', 'texts_rows');
 ----
 true	0
+
+# a CHAR column of more than 512 characters: DATA_BUFFER_EXCEEDED before
+statement ok
+CREATE TABLE wide_columns AS SELECT * FROM sap_read_table('DD08B', FILTER = 'STRUCOBJN LIKE ''A%''', WHOLE_ROWS = false);
+
+statement ok
+CREATE TABLE wide_rows AS SELECT * FROM sap_read_table('DD08B', FILTER = 'STRUCOBJN LIKE ''A%''', WHOLE_ROWS = true);
+
+query II
+SELECT (SELECT max(length(ON_SOURCE)) > 0 FROM wide_rows)::VARCHAR, rows_differing
+FROM differing('wide_columns', 'wide_rows');
+----
+true	0

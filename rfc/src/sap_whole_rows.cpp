@@ -169,7 +169,8 @@ namespace duckdb
         auto column_names = bind_data.GetRfcColumnNames();
         for (auto &column_id : column_ids) {
             if (IsRowIdColumnId(column_id)) {
-                reader->output_fields.push_back(DConstants::INVALID_INDEX);
+                // Cast: a reference to the constant would define it a second time.
+                reader->output_fields.push_back((idx_t)DConstants::INVALID_INDEX);
                 continue;
             }
             auto &name = column_names[column_id];
