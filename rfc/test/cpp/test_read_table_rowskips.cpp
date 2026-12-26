@@ -1,6 +1,7 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
 #include "duckdb.hpp"
+#include "duckdb_compat.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -243,8 +244,11 @@ SimulationResult SimulatePartitionedScan(idx_t table_rows, idx_t rowskips, unsig
 TEST_CASE("sap_read_table exposes optional ROWSKIPS UINTEGER named parameter",
           "[erpl_rfc][rowskips]") {
 	auto fn = CreateRfcReadTableScanFunction();
-	auto it = fn.named_parameters.find("ROWSKIPS");
-	REQUIRE(it != fn.named_parameters.end());
+	auto params = duckdb_compat::NamedParameterTypes(fn);
+	auto it = std::find_if(params.begin(), params.end(), [](const auto &kv) {
+		return StringUtil::CIEquals(kv.first, "ROWSKIPS");
+	});
+	REQUIRE(it != params.end());
 	REQUIRE(it->second.id() == LogicalTypeId::UINTEGER);
 }
 
