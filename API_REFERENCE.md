@@ -127,7 +127,8 @@ A row-count mismatch between the column reads still fails the query in these cas
 | `FILTER` | VARCHAR | — | SAP WHERE clause filter |
 | `fetch_size` | UINTEGER | `erpl_rfc_fetch_size` | Concurrent result rows per round-trip; transport only, never changes the rows returned |
 | `partitions` | UINTEGER | `erpl_rfc_partitions` | Read this many row ranges in parallel. Same rows, unspecified order |
-| `MAX_ROWS` | UINTEGER | 0 (all) | Maximum rows to return |
+| `MAX_ROWS` | UINTEGER | 0 (all) | Maximum rows to return (after skipping `ROWSKIPS` rows) |
+| `ROWSKIPS` | UINTEGER | 0 | Number of leading rows to skip server-side via SAP `ROWSKIPS` (0..2,147,483,647) |
 | `READ_TABLE_FUNCTION` | VARCHAR | `erpl_rfc_read_table_function` (default `'RFC_READ_TABLE'`) | RFC function module to use for table extraction (see note) |
 | `READ_TABLE_DELIMITER` | VARCHAR | — | Single printable non-whitespace ASCII character (e.g. `'~'`, `'|'`) for custom or TABLE2 reader functions |
 | `SECRET` | VARCHAR | — | Named secret to use |
@@ -197,6 +198,13 @@ When reading string or xstring columns, `ET_DATA` is required. Standard `RFC_REA
 *BICS and ODP Requirements:*
 The configured read table function applies to `sap_read_table`, `sap_show_tables`, `ATTACH (TYPE sap_rfc)`, BICS query execution (`sap_bics_begin` on a query or cube), and ODP subscription queries (`sap_odp_show_subscriptions`). BICS query execution requires a `DELIMITER` parameter in the reader function module; if a custom reader lacking `DELIMITER` is configured, query execution fails fast with an `InvalidInputException`. (Note: BICS catalog metadata scanners `sap_bics_meta_*` currently use standard `RFC_READ_TABLE`).
 
+**Server-side `ROWSKIPS` alignment & ordering:**
+
+When `ROWSKIPS > 0`, `sap_read_table` pushes skipping down to SAP using `RFC_READ_TABLE`'s `ROWSKIPS` import parameter rather than fetching from row 0 and discarding client-side. SAP strictly requires `ROWSKIPS MOD ROWCOUNT = 0` on every call; `erpl` automatically selects an aligned batch size (`ROWCOUNT`) so `aligned_skip = (ROWSKIPS / ROWCOUNT) * ROWCOUNT` satisfies SAP's divisibility rule, and discards only the small remainder (`ROWSKIPS - aligned_skip`) client-side before emitting rows. When combined with `MAX_ROWS > 0`, up to `MAX_ROWS` rows are returned *after* skipping `ROWSKIPS` rows. Passing a `ROWSKIPS` value past the end of the table returns 0 rows cleanly; values exceeding SAP's 32-bit `INT4` ceiling (`2,147,483,647`) are rejected with an error.
+
+> [!NOTE]
+> Standard `RFC_READ_TABLE` sets `GET_SORTED = 'X'`, so serial scans skip rows in primary-key order (matching `OFFSET`/`LIMIT` over the primary key). Custom reader modules without `GET_SORTED` (such as `/SAPDS/RFC_READ_TABLE*`) and partitioned scans (`PARTITIONS > 1`) do not guarantee output row order; add a `WHERE` filter or `ORDER BY` when deterministic paging is required.
+
 ```sql
 -- Basic read
 SELECT * FROM sap_read_table('SFLIGHT');
@@ -204,12 +212,13 @@ SELECT * FROM sap_read_table('SFLIGHT');
 -- With DuckDB filter pushdown (automatically pushed to SAP)
 SELECT * FROM sap_read_table('SFLIGHT') WHERE CARRID = 'LH';
 
--- SAP-side filter, column selection, parallel threads, row limit
+-- SAP-side filter, column selection, parallel threads, server-side skip & row limit
 SELECT * FROM sap_read_table('SFLIGHT',
     COLUMNS=['CARRID', 'CONNID', 'FLDATE'],
     FILTER='CARRID = ''LH''',
     THREADS=4,
-    MAX_ROWS=1000
+    ROWSKIPS=100,
+    MAX_ROWS=10
 );
 
 -- Using a named secret

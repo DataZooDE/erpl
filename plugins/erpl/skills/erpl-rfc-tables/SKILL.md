@@ -2,7 +2,7 @@
 name: erpl-rfc-tables
 description: >
   Reading SAP tables, DDIC views and CDS views into DuckDB with erpl_rfc: sap_read_table (COLUMNS, FILTER,
-  MAX_ROWS, threads, partitions, fetch_size, READ_TABLE_FUNCTION such as /SAPDS/RFC_READ_TABLE2,
+  MAX_ROWS, ROWSKIPS, threads, partitions, fetch_size, READ_TABLE_FUNCTION such as /SAPDS/RFC_READ_TABLE2,
   READ_TABLE_DELIMITER, secret), WHERE filter pushdown into RFC_READ_TABLE OPTIONS, ATTACH '' AS sap
   (TYPE sap_rfc, TABLES globs) as a virtual catalog, data-dictionary discovery with sap_show_tables and
   sap_describe_fields, and the SAP-to-DuckDB type mapping (NUMC stays VARCHAR, DATS→DATE, CURR→DECIMAL, RAW→BLOB,
@@ -48,7 +48,8 @@ tracking; for recurring incremental loads see `erpl-choose-interface`.
 | `table_name` | Table, DDIC view or CDS view (e.g. `'SFLIGHT'`, `'/DMO/R_BOOKING_D'`) |
 | `COLUMNS` | `LIST(VARCHAR)` of field names to read |
 | `FILTER` | Raw ABAP `WHERE` clause sent to SAP as is (`'CARRID = ''LH'''`) |
-| `MAX_ROWS` | Stop after this many rows (`0` = all) |
+| `MAX_ROWS` | Stop after this many rows (`0` = all), counted after `ROWSKIPS` |
+| `ROWSKIPS` | Skip this many leading rows server-side (`0` = none; max `2147483647`) |
 | `threads` | Parallel calls across *columns* (wide tables). `0` = erpl decides |
 | `partitions` | Parallel workers across *rows* (narrow, long tables). Rows unordered |
 | `fetch_size` | Concurrent result rows per round-trip; transport only |

@@ -40,6 +40,11 @@ namespace duckdb
         auto limit = named_params.find("MAX_ROWS") != named_params.end()
                                     ? named_params["MAX_ROWS"].GetValue<unsigned int>()
                                     : 0;
+        unsigned int rowskips = 0;
+        auto rowskips_it = named_params.find("ROWSKIPS");
+        if (rowskips_it != named_params.end() && !rowskips_it->second.IsNull()) {
+            rowskips = rowskips_it->second.GetValue<unsigned int>();
+        }
         auto where_clause = named_params.find("FILTER") != named_params.end()
                                 ? named_params["FILTER"].ToString()
                                 : "";
@@ -74,6 +79,7 @@ namespace duckdb
             bind_data->SetSecretName(secret_name);
         }
         bind_data->SetFetchSize(fetch_size);
+        bind_data->SetRowSkips(rowskips);
         if (named_params.find("PARTITIONS") != named_params.end()) {
             bind_data->SetPartitionCount((idx_t)named_params["PARTITIONS"].GetValue<unsigned int>());
         }
@@ -117,6 +123,17 @@ namespace duckdb
             // return zero rows with no error.
             auto gstate = make_uniq<RfcReadTableGlobalState>(1, nullptr);
             gstate->serial_machines = bind_data.CreateWindowStateMachines();
+            if (bind_data.GetRowSkips() > 0) {
+                auto max_batch = bind_data.GetEffectiveMaxBatchSize();
+                auto plan = RfcReadColumnStateMachine::PlanInitialSkip(
+                    bind_data.GetRowSkips(), bind_data.GetLimit(), max_batch);
+                for (auto &sm : gstate->serial_machines) {
+                    if (sm.Active()) {
+                        sm.SetWindow(plan.aligned_skip, plan.batch_size, bind_data.GetLimit(),
+                                     plan.head_discard, /*allow_warmup=*/true, max_batch);
+                    }
+                }
+            }
             return std::move(gstate);
         }
 
@@ -130,6 +147,11 @@ namespace duckdb
         if (batch_size == 0) {
             batch_size = (idx_t)STANDARD_VECTOR_SIZE;
         }
+        auto rowskips = (idx_t)bind_data.GetRowSkips();
+        auto limit = (idx_t)bind_data.GetLimit();
+        if (rowskips > 0 && limit > 0 && limit < batch_size) {
+            batch_size = limit;
+        }
 
         // One batch per window by default: the finest granularity that still issues
         // full-size RFC calls, so workers share the table evenly instead of one worker
@@ -138,8 +160,7 @@ namespace duckdb
         if (window == 0) {
             window = batch_size;
         }
-        auto scheduler = make_uniq<RfcRowWindowScheduler>(window, batch_size,
-                                                          (idx_t)bind_data.GetLimit());
+        auto scheduler = make_uniq<RfcRowWindowScheduler>(window, batch_size, limit, rowskips);
         return make_uniq<RfcReadTableGlobalState>(partitions, std::move(scheduler));
     }
 
@@ -167,9 +188,9 @@ namespace duckdb
     {
         while (true) {
             if (! lstate.holds_window) {
-                idx_t offset = 0, rows = 0;
-                auto claim = gstate.scheduler->Claim(offset, rows);
-                if (claim == RfcRowWindowScheduler::ClaimResult::ADDRESS_LIMIT) {
+                RfcRowWindowScheduler::WindowClaim claim;
+                auto claim_res = gstate.scheduler->Claim(claim);
+                if (claim_res == RfcRowWindowScheduler::ClaimResult::ADDRESS_LIMIT) {
                     // Refuse loudly. Retiring the worker here would return a truncated
                     // prefix and call it success, because DuckDB reads the empty chunk
                     // that retires a worker as end-of-scan.
@@ -179,7 +200,7 @@ namespace duckdb
                         "or read it in ranges; erpl will not silently return a partial result.",
                         std::numeric_limits<int32_t>::max());
                 }
-                if (claim != RfcRowWindowScheduler::ClaimResult::CLAIMED) {
+                if (claim_res != RfcRowWindowScheduler::ClaimResult::CLAIMED) {
                     // Nothing left to claim; an empty chunk retires this worker.
 #ifdef __GLIBC__
                     // Mirror the serial path: this worker is done, its per-column SDK
@@ -192,12 +213,15 @@ namespace duckdb
                 }
                 for (auto &sm : lstate.machines) {
                     if (sm.Active()) {
-                        sm.SetWindow(offset, (unsigned int)gstate.scheduler->BatchSize(),
-                                     (unsigned int)rows);
+                        sm.SetWindow(claim.offset, (unsigned int)claim.batch_size,
+                                     (unsigned int)claim.count,
+                                     (unsigned int)claim.head_discard,
+                                     claim.allow_warmup,
+                                     (unsigned int)gstate.scheduler->BatchSize());
                     }
                 }
                 lstate.holds_window = true;
-                lstate.window_rows = rows;
+                lstate.window_rows = claim.count;
             }
 
             bool window_finished = true;
@@ -325,6 +349,7 @@ namespace duckdb
         duckdb_compat::AddNamedParameter(fun, "COLUMNS", LogicalType::LIST(LogicalType::VARCHAR));
         duckdb_compat::AddNamedParameter(fun, "FILTER", LogicalType::VARCHAR);
         duckdb_compat::AddNamedParameter(fun, "MAX_ROWS", LogicalType::UINTEGER);
+        duckdb_compat::AddNamedParameter(fun, "ROWSKIPS", LogicalType::UINTEGER);
         duckdb_compat::AddNamedParameter(fun, "READ_TABLE_FUNCTION", LogicalType::VARCHAR);
         duckdb_compat::AddNamedParameter(fun, "READ_TABLE_DELIMITER", LogicalType::VARCHAR);
         duckdb_compat::AddNamedParameter(fun, "SECRET", LogicalType::VARCHAR);

@@ -23,6 +23,7 @@ set(TEST_SOURCES
     test_table_wrapper.cpp
     test_telemetry.cpp
     test_read_table_batching.cpp
+    test_read_table_rowskips.cpp
     test_read_table_row_alignment.cpp
     test_read_table_filters.cpp
     test_row_window_scheduler.cpp
