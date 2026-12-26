@@ -32,12 +32,13 @@ LOAD erpl;
   `return => 'RESULT'` returns plain keys without result rows. Before, that took one `sap_bics_set_char_prop`
   per characteristic and property.
 
-## v2026.12.17 — Consistent table reads, execute-time RFC calls, proto logon parity
+### Changed
 
-Two correctness fixes for the RFC scan path. `sap_read_table` no longer risks combining columns of different SAP
-rows when a table changes during a read, and `sap_rfc_invoke` calls its function module exactly once per
-execution, never at bind. The proto backend gains message-server logon and saprouter, and erpl can be embedded
-without the SAP SDK.
+- **[bics]** **A calculation erpl does not compute is an error.** BW leaves "Calculate Single Values As" and "Calculate
+  Results As" of a BEx query to the client. Where erpl does not compute one (for example the normalisation to the
+  unrestricted overall result, or any of them with a hierarchy on the rows), the column held the plain value under a name
+  that promises another; with `totals => 'HIDE'` a share of a total was NULL. Both now stop the read and name the
+  calculation. `SET erpl_bics_unapplied_calculations = 'ignore'` gives the former values.
 
 ### Fixed
 
@@ -49,6 +50,16 @@ without the SAP SDK.
   table of a BW DataStore object with non-cumulative key figures, some views), values of different rows ended up
   in one row, without an error. Such a read of two or more columns now fails and names the ways out: a filter
   that leaves one row per key, a single column, or ODP.
+
+## v2026.12.17 — Consistent table reads, execute-time RFC calls, proto logon parity
+
+Two correctness fixes for the RFC scan path. `sap_read_table` no longer risks combining columns of different SAP
+rows when a table changes during a read, and `sap_rfc_invoke` calls its function module exactly once per
+execution, never at bind. The proto backend gains message-server logon and saprouter, and erpl can be embedded
+without the SAP SDK.
+
+### Fixed
+
 - **[rfc]** **`sap_rfc_invoke` calls the function module when the query executes, not when it binds** (#270).
   `PREPARE`, `DESCRIBE` and `EXPLAIN` no longer call SAP, and every `EXECUTE` of a prepared statement calls it
   exactly once and returns its own rows. Before, anything that bound without executing, or bound twice (a

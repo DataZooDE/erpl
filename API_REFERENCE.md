@@ -911,7 +911,7 @@ SELECT * FROM sap_bics_hierarchy('ZCOSTCENTER_H01', version='100', date_to='2025
 
 BICS queries use a stateful workflow: initialize a session, configure axes and filters, then fetch results.
 
-#### Step 1: `sap_bics_begin(cube_name [, id, return, variables, hierarchy_variables, variant, secret])`
+#### Step 1: `sap_bics_begin(cube_name [, id, return, variables, hierarchy_variables, variant, rows, columns, filters, display, totals, secret])`
 
 Initialize a BICS query session. `cube_name` may also be a BEx query technical
 name, which is resolved to its InfoProvider via `RSRREPDIR`.
@@ -936,7 +936,10 @@ SELECT * FROM sap_bics_begin('MY_CUBE', id='my_session');
 ```
 
 `display` and `totals` apply once, to the characteristics on an axis after `rows`, `columns` and `filters`; one put
-on an axis later keeps the query's setting, and so does a structure such as the key figures. With `return => 'RESULT'`
+on an axis later keeps the query's setting, and so does a structure such as the key figures. Where no characteristic is
+on an axis, the two change nothing. `totals => 'HIDE'` takes off result rows, not the nodes of a hierarchy: a node is a
+row and holds the sum of what is under it. A member that is not assigned has the key `''` or `'#'`, depending on the
+characteristic. With `return => 'RESULT'`
 a single statement returns plain keys without result rows, ready to join or compare:
 
 ```sql
@@ -1328,12 +1331,16 @@ runtime does (#196):
   n − 1), first value, last value and hide, each over the plain values of the detail rows the
   result row totals (the overall result over all of them).
 
-A missing cell is no value. Not applied, with the plain values and a trace warning naming the
-member and the calculation: normalisation to the unrestricted overall result (the result set
+A missing cell is no value. A normalisation needs its total in the result: where totals are hidden
+(`totals => 'HIDE'`, or by the query), the read fails, except for a group of one detail row, which is its own total.
+
+Not applied, and an error naming the member and the calculation: normalisation to the unrestricted overall result (the result set
 does not carry that total), the hierarchy-node calculations, the cumulated and "normal values
 only" variants, count all / average all, rounded sum, hide in hierarchy, cumulation, a
 calculation direction other than the default, single values applied to the results, and any
-calculation when a structure is on the row axis or a hierarchy is shown on it.
+calculation when a structure is on the row axis or a hierarchy is shown on it. `SET
+erpl_bics_unapplied_calculations = 'ignore'` reads the plain values instead (NULL for a normalisation
+without its total), with a trace warning.
 
 The active conditions of a BEx query (Top N, Bottom N, thresholds) are applied, as BW's own
 runtime does: a condition on specific characteristics while all of them are drilled down on one
@@ -2595,6 +2602,7 @@ value only, so a `SET SESSION` cannot give one connection a store of its own.
 | `erpl_bics_fetch_fixed_overhead` | BIGINT | `0` | Fixed cost of a fetch, subtracted from the budget first; a budget that does not cover it yields one cell, so the query reports the budget it needs |
 | `erpl_bics_state_database` | VARCHAR | `''` (the main database) | Attached database that stores BICS sessions |
 | `erpl_bics_unapplied_conditions` | VARCHAR | `'error'` | `'ignore'` reads a result without the query conditions erpl cannot send |
+| `erpl_bics_unapplied_calculations` | VARCHAR | `'error'` | `'ignore'` reads the plain values where a query has a calculation erpl does not compute, and NULL for a share of a total that is hidden |
 
 `erpl_bics_stream_result_tables` controls how the response is read. With it on (the
 default) the four tables that grow with the result — `E_T_DATA_CELLS`, `E_T_ROWS`,
