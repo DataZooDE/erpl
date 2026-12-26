@@ -148,6 +148,12 @@ namespace duckdb
 	// batch is put into key order, and every output chunk must carry the same keys in
 	// every column before it is emitted. A disagreement fails the scan; it never
 	// stitches values of different rows together.
+	//
+	// All of this needs the key to identify a row. The DDIC key does not always: BW
+	// declares one for the active table of some DataStore objects (non-cumulative key
+	// figures) without enforcing it, and a view can declare any field a key. Two rows with the same key can come back
+	// in a different order in every call, and equal keys cannot show it. So a repeated
+	// key fails the scan too.
 	struct RfcReadRowAlignment {
 		// The permutation that puts `keys` into ascending order (stable). The identity
 		// -- and no sort -- when they already are, which is the GET_SORTED case.
@@ -155,6 +161,11 @@ namespace duckdb
 		// Index of the first row whose key differs, or DConstants::INVALID_INDEX when the
 		// two sequences are identical (sizes included).
 		static idx_t FirstMismatch(const std::vector<std::string> &a, const std::vector<std::string> &b);
+		// The first position in `order` (as KeyOrder returns it) whose key repeats the one
+		// before it, or DConstants::INVALID_INDEX when every key is there once.
+		static idx_t FirstDuplicate(const std::vector<std::string> &keys, const std::vector<unsigned int> &order);
+		// The error a scan raises when the key does not identify a row.
+		static std::string DuplicateKeyMessage(const std::string &table_name, const std::string &key);
 		// The error a scan raises when its column reads disagree.
 		static std::string MismatchMessage(const std::string &table_name, idx_t row,
 		                                   const std::string &key_a, const std::string &key_b);
@@ -656,6 +667,10 @@ namespace duckdb
 			std::vector<std::string> batch_keys;
 			std::vector<unsigned int> batch_order;
 			std::vector<std::string> chunk_keys;
+			// The highest key of the batch before this one, to notice a key that repeats
+			// across a batch boundary. Valid when has_last_key.
+			std::string last_key;
+			bool has_last_key = false;
 
 			std::mutex thread_lock;
 	};

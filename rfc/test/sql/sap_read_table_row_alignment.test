@@ -92,3 +92,35 @@ query T
 SELECT K FROM sap_read_table('ZERPL_ALIGN', COLUMNS = ['K', 'VAL_A']) LIMIT 1;
 ----
 000001
+
+# --- a key that repeats cannot align the rows: refuse, never mix ---------------------
+# ZERPL_DUPKEYV (same provisioning script) is a view of ZERPL_ALIGN whose declared key has
+# 51 values for 5000 rows. BW has such tables too: the active table of a DataStore object
+# with non-cumulative key figures. The rows used to come back mixed, without an error.
+
+statement error
+SELECT GRP, K, VAL_A, VAL_B FROM sap_read_table('ZERPL_DUPKEYV');
+----
+several rows have the same key
+
+statement error
+SELECT K, VAL_A FROM sap_read_table('ZERPL_DUPKEYV', PARTITIONS = 3);
+----
+several rows have the same key
+
+statement error
+SELECT K, VAL_A, VAL_B FROM sap_read_table('ZERPL_DUPKEYV', read_table_function = 'Z_ERPL_READ_TABLE_SHUFFLED');
+----
+several rows have the same key
+
+# one column has nothing to be mixed with
+query I
+SELECT count(VAL_B) FROM sap_read_table('ZERPL_DUPKEYV', COLUMNS = ['VAL_B']);
+----
+5000
+
+# and a filter that leaves one row per key is the way out the error names
+query TTTT
+SELECT GRP, K, VAL_A, VAL_B FROM sap_read_table('ZERPL_DUPKEYV', FILTER = 'K = ''000042''');
+----
+A0000	000042	A000042	B000042

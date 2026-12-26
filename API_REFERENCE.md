@@ -108,6 +108,10 @@ every chunk must carry the same keys in every column. If the table changes while
 read, so that the calls return different rows, the query fails with "the table changed while
 it was being read". It never returns a row that mixes values from different SAP rows. Run it
 again. The cost is the key's width added to every column call and one extra pass per batch.
+The key must identify a row. Some tables declare one that repeats: the active table of a BW
+DataStore object with non-cumulative key figures (`/BIC/A<name>2`), or a view. Reading two or
+more columns of such a table fails with "several rows have the same key". Add a filter that
+leaves one row per key, read a single column, or extract the data with ODP.
 This applies to readers with `RFC_READ_TABLE`'s fixed-width `DATA` layout: `RFC_READ_TABLE`
 itself and Z wrappers around it. Some reads are not covered and are still put side by side by
 position, as before:

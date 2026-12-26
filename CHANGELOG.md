@@ -44,6 +44,11 @@ without the SAP SDK.
 - **[trampoline]** **A second process that loads ERPL no longer crashes the first.** Every load wrote the
   bundled SAP libraries over the files on disk, which other processes had mapped; they died with SIGSEGV or
   SIGBUS, often only at exit. A file that is already right is now left alone, any other is replaced atomically.
+- **[rfc]** **`sap_read_table` refuses a table whose key repeats instead of mixing its rows.** The columns are
+  read in separate RFC calls and put together by key. Where the declared key does not identify a row (the active
+  table of a BW DataStore object with non-cumulative key figures, some views), values of different rows ended up
+  in one row, without an error. Such a read of two or more columns now fails and names the ways out: a filter
+  that leaves one row per key, a single column, or ODP.
 - **[rfc]** **`sap_rfc_invoke` calls the function module when the query executes, not when it binds** (#270).
   `PREPARE`, `DESCRIBE` and `EXPLAIN` no longer call SAP, and every `EXECUTE` of a prepared statement calls it
   exactly once and returns its own rows. Before, anything that bound without executing, or bound twice (a

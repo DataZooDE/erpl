@@ -64,3 +64,24 @@ TEST_CASE("The mismatch error names the table and says what to do", "[erpl_rfc][
 	REQUIRE(msg.find("changed while") != std::string::npos);
 	REQUIRE(msg.find("0000000000000042") != std::string::npos);
 }
+
+// BW declares a key for some DataStore object tables, but does not enforce it.
+// Rows with the same key come back in any order, and comparing keys cannot show it.
+TEST_CASE("FirstDuplicate finds a key that is there more than once", "[erpl_rfc][read_table_alignment]") {
+	auto find = [](const std::vector<std::string> &keys) {
+		return RfcReadRowAlignment::FirstDuplicate(keys, RfcReadRowAlignment::KeyOrder(keys));
+	};
+	REQUIRE(find({"1", "2", "2", "3"}) == 2);
+	REQUIRE(find({"B", "A", "B"}) == 2);
+	REQUIRE(find({"C", "A", "B"}) == kNoMismatch);
+	REQUIRE(find({"A"}) == kNoMismatch);
+	REQUIRE(find({}) == kNoMismatch);
+}
+
+TEST_CASE("The duplicate key error names the table, the key and a way out", "[erpl_rfc][read_table_alignment]") {
+	auto msg = RfcReadRowAlignment::DuplicateKeyMessage("/BIC/AZMMR032", "1000\x1f" "0001\x1f");
+	REQUIRE(msg.find("/BIC/AZMMR032") != std::string::npos);
+	REQUIRE(msg.find("1000 0001") != std::string::npos);
+	REQUIRE(msg.find("same key") != std::string::npos);
+	REQUIRE(msg.find("filter") != std::string::npos);
+}

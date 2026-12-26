@@ -239,6 +239,28 @@ namespace duckdb
         return a.size() == b.size() ? DConstants::INVALID_INDEX : (idx_t)n;
     }
 
+    idx_t RfcReadRowAlignment::FirstDuplicate(const std::vector<std::string> &keys,
+                                              const std::vector<unsigned int> &order)
+    {
+        for (idx_t i = 1; i < order.size(); i++) {
+            if (keys[order[i]] == keys[order[i - 1]]) {
+                return i;
+            }
+        }
+        return DConstants::INVALID_INDEX;
+    }
+
+    std::string RfcReadRowAlignment::DuplicateKeyMessage(const std::string &table_name, const std::string &key)
+    {
+        return StringUtil::Format(
+            "sap_read_table('%s'): several rows have the same key ('%s'), so the key of this table does not "
+            "identify a row. sap_read_table reads each column in its own RFC call and puts the rows together "
+            "by key; here it would mix values of different rows. Add a filter that leaves one row per key, "
+            "read a single column, or extract the data another way, for example with ODP.",
+            SanitizeForErrorMessage(table_name),
+            SanitizeForErrorMessage(StringUtil::Replace(key, "\x1f", " "), 64));
+    }
+
     std::string RfcReadRowAlignment::MismatchMessage(const std::string &table_name, idx_t row,
                                                      const std::string &key_a, const std::string &key_b)
     {
@@ -2985,6 +3007,22 @@ namespace duckdb
             sm->batch_keys.push_back(std::move(key));
         }
         sm->batch_order = RfcReadRowAlignment::KeyOrder(sm->batch_keys);
+        if (rows == 0) {
+            return;
+        }
+        auto duplicate = RfcReadRowAlignment::FirstDuplicate(sm->batch_keys, sm->batch_order);
+        if (duplicate != DConstants::INVALID_INDEX) {
+            throw InvalidInputException(RfcReadRowAlignment::DuplicateKeyMessage(
+                table_name, sm->batch_keys[sm->batch_order[duplicate]]));
+        }
+        // The same across the boundary to the batch before. total_rows is 0 for the first
+        // batch of a scan or window, whatever an earlier one left behind.
+        auto &first_key = sm->batch_keys[sm->batch_order.front()];
+        if (sm->total_rows > 0 && sm->has_last_key && sm->last_key == first_key) {
+            throw InvalidInputException(RfcReadRowAlignment::DuplicateKeyMessage(table_name, first_key));
+        }
+        sm->last_key = sm->batch_keys[sm->batch_order.back()];
+        sm->has_last_key = true;
     }
 
     unsigned int RfcReadColumnTask::LoadNextBatchToDuckDBColumn()

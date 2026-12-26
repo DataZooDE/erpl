@@ -10,15 +10,17 @@
 # Z_ERPL_READ_TABLE_SHUFFLED: RFC_READ_TABLE's interface, but a read asking for VAL_B
 # gets its rows in reverse order. ZCL_ERPL_ALIGN_SETUP seeds the table and creates the
 # function module; re-running reseeds and leaves an existing module alone.
+# ZERPL_DUPKEY (SQL view ZERPL_DUPKEYV) shows the same rows under a key that repeats.
 
 _ALIGN_AB="$HERE/assets/rfc/abap"
 
 if [ "$PROVISION_MODE" = check ]; then
-    say "would create ZERPL_ALIGN (5000 rows) and the reader Z_ERPL_READ_TABLE_SHUFFLED"
+    say "would create ZERPL_ALIGN (5000 rows) the view ZERPL_DUPKEY and the reader Z_ERPL_READ_TABLE_SHUFFLED"
     return 0
 fi
 
 tabl ZERPL_ALIGN "$_ALIGN_AB/zerpl_align.ddl" "erpl sap_read_table row alignment fixture" || return 1
+_write DDLS/DF ZERPL_DUPKEY "$_ALIGN_AB/zerpl_dupkey.ddls" "erpl: a view whose key repeats" || return 1
 adt object create --type FUGR/F --name ZERPL_RTALIGN --package '$TMP' \
     --description "erpl sap_read_table alignment reader" >/dev/null 2>&1 || true
 cls ZCL_ERPL_ALIGN_SETUP "$_ALIGN_AB/zcl_erpl_align_setup.abap" "seed ZERPL_ALIGN + reader FM" || return 1

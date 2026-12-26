@@ -1,0 +1,10 @@
+@AbapCatalog.sqlViewName: 'ZERPL_DUPKEYV'
+@AbapCatalog.compiler.compareFilter: true
+@AccessControl.authorizationCheck: #NOT_REQUIRED
+@EndUserText.label: 'erpl: a view whose key repeats'
+define view ZERPL_DUPKEY as select from zerpl_align {
+  key left( val_a, 5 ) as grp,
+      k,
+      val_a,
+      val_b
+}
