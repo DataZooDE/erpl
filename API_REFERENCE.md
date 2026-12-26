@@ -914,10 +914,21 @@ name, which is resolved to its InfoProvider via `RSRREPDIR`.
 | `rows` | LIST\<VARCHAR\> | — | Characteristics to put on the row axis, as `sap_bics_rows(..., op => 'SET')` would |
 | `columns` | LIST\<VARCHAR\> | — | Characteristics to put on the column axis, as `sap_bics_columns(..., op => 'SET')` would |
 | `filters` | LIST\<VARCHAR\> | — | Characteristic **names** to take off the axes and make free, so they can be filtered with `sap_bics_filter`; it takes no member values |
+| `display` | VARCHAR | — | `'KEY'`, `'TEXT'` or `'BOTH'` for every characteristic on rows and columns, as `sap_bics_set_char_prop(..., 'DISPLAY', ...)` would set it for one |
+| `totals` | VARCHAR | — | `'SHOW'` or `'HIDE'` for every characteristic on rows and columns, as `sap_bics_set_char_prop(..., 'TOTALS', ...)` would set it for one |
 | `secret` | VARCHAR | — | Named secret |
 
 ```sql
 SELECT * FROM sap_bics_begin('MY_CUBE', id='my_session');
+```
+
+`display` and `totals` apply once, to the characteristics on an axis after `rows`, `columns` and `filters`; one put
+on an axis later keeps the query's setting, and so does a structure such as the key figures. With `return => 'RESULT'`
+a single statement returns plain keys without result rows, ready to join or compare:
+
+```sql
+SELECT * FROM sap_bics_begin('MY_CUBE', rows => ['0D_NW_DIV', '0D_NW_CNTRY'],
+    display => 'KEY', totals => 'HIDE', return => 'RESULT');
 ```
 
 **`variables` shape** — `LIST<STRUCT(NAME, SIGN, OP, LOW, HIGH)>`, mapped onto

@@ -81,6 +81,7 @@ result (`return => 'RESULT'`).
 | `sap_bics_set_char_prop(id, char, 'DISPLAY', 'KEY'\|'TEXT'\|'BOTH')` | Key, text or both in the row labels |
 | `sap_bics_set_char_prop(id, char, 'SORT', 'ASC'\|'DESC'\|'NONE')` | Sort members |
 | `sap_bics_set_char_prop(id, char, 'TOTALS', 'SHOW'\|'HIDE')` | Show/hide (sub)totals; on the outermost row char it removes the overall result row |
+| `sap_bics_begin(…, display => 'KEY', totals => 'HIDE', return => 'RESULT')` | One statement: plain keys, no totals, for every characteristic on rows and columns |
 | `sap_bics_attributes(id, char, attr…, op)` | Display attributes as extra `<char>__<attr>` columns (row axis only) |
 | `sap_bics_hidden_members(id, structure, 'SHOW'\|'HIDE')` | Members the query hides with "Hide (can be shown)" |
 | `sap_bics_filter(id, structure, element_uid…)` | Select key-figure structure members (uids from `sap_bics_structure_members`) |
