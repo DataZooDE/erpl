@@ -38,6 +38,11 @@ LOAD erpl;
 
 ### Changed
 
+- **[rfc]** **`sap_read_table` has at most 4 RFC calls in flight by default.** It started one per projected column, so
+  a wide table could take every dialog work process of the SAP system and hang it. `erpl_rfc_max_threads` is now 4
+  (was 0, "erpl decides") and also limits the workers of a `partitions` scan, which before ran as many calls as
+  there were partitions. `THREADS` or the setting raise or lower it; `0` removes the limit. Rows are the same;
+  a wide or partitioned read may take longer.
 - **[bics]** **A calculation erpl does not compute is an error.** BW leaves "Calculate Single Values As" and "Calculate
   Results As" of a BEx query to the client. Where erpl does not compute one (for example the normalisation to the
   unrestricted overall result, or any of them with a hierarchy on the rows), the column held the plain value under a name

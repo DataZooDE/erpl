@@ -52,8 +52,10 @@ namespace duckdb
 	void SetRfcPushdownFilters(bool enabled);
 	bool GetRfcPushdownFilters();
 
-	void SetRfcMaxThreads(unsigned int n);
-	unsigned int GetRfcMaxThreads();
+	// How many RFC calls one scan has in flight unless THREADS or erpl_rfc_max_threads say
+	// otherwise. Every call holds a dialog work process of the SAP system while it runs:
+	// one call per column of a wide table took all of them and hung the system.
+	inline constexpr unsigned int DEFAULT_RFC_MAX_THREADS = 4;
 
 	void SetRfcPartitions(idx_t n);
 	idx_t GetRfcPartitions();
@@ -393,7 +395,10 @@ namespace duckdb
 			std::string table_name;
 			std::vector<std::string> options;
 			unsigned int limit = 0;
-			unsigned int max_threads = 0;
+			// The query's THREADS; 0 for no limit. Unset: erpl_rfc_max_threads.
+			void SetThreads(unsigned int n) { threads = n; }
+			// How many of `wanted` RFC calls this scan may have in flight at once.
+			idx_t ConcurrentCalls(ClientContext &context, idx_t wanted) const;
 
 			void SetSecretName(const std::string &name) { secret_name = name; }
 			const std::string &GetSecretName() const { return secret_name; }
@@ -557,6 +562,7 @@ namespace duckdb
 		private:
 			unsigned int rowskips = 0;
 			std::optional<bool> whole_rows;
+			std::optional<unsigned int> threads;
     };
 
 	enum class ReadTableStates {

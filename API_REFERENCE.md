@@ -175,7 +175,7 @@ A row-count mismatch between the column reads still fails the query in these cas
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `table_name` | VARCHAR | *required* | SAP table or CDS view name |
-| `THREADS` | UINTEGER | 0 | Number of parallel read threads |
+| `THREADS` | UINTEGER | `erpl_rfc_max_threads` (4) | RFC calls in flight at once, across columns or partitions; `0` for no limit |
 | `COLUMNS` | LIST(VARCHAR) | all | Columns to retrieve |
 | `FILTER` | VARCHAR | — | SAP WHERE clause filter |
 | `fetch_size` | UINTEGER | `erpl_rfc_fetch_size` | Concurrent result rows per round-trip; transport only, never changes the rows returned |
@@ -489,7 +489,7 @@ Search for SAP tables and views from the data dictionary (`DD02V`). No positiona
 |-----------|------|---------|-------------|
 | `TABLENAME` | VARCHAR | `'%'` | Table name pattern (supports `*` and `%` wildcards) |
 | `TEXT` | VARCHAR | `'%'` | Description text pattern |
-| `THREADS` | UINTEGER | 0 | Parallel read threads |
+| `THREADS` | UINTEGER | `erpl_rfc_max_threads` (4) | RFC calls in flight at once; `0` for no limit |
 | `SECRET` | VARCHAR | — | Named secret to use |
 | `READ_TABLE_FUNCTION` | VARCHAR | — | Custom RFC function module to read `DD02V` |
 | `READ_TABLE_DELIMITER` | VARCHAR | — | Single printable non-whitespace ASCII character delimiter for custom reader function |
@@ -2610,7 +2610,7 @@ Notes:
 | `erpl_rfc_max_persistent_connections` | UINTEGER | 16 | Upper bound on RFC connections a scan caches concurrently (issue #67); columns past the cap use per-batch open/close |
 | `erpl_rfc_read_table_batch_budget` | UINTEGER | 1310720 | Target max concurrent result rows (projected columns × per-column batch) for `sap_read_table`; bounds peak memory on wide tables (issue #69). Lower = less memory but more RFC round-trips; `0` disables the cap |
 | `erpl_rfc_fetch_size` | UINTEGER | 1310720 | How much `sap_read_table` asks SAP for per round-trip, as concurrent result rows. Alias of `erpl_rfc_read_table_batch_budget`. See [Tuning large reads](#tuning-large-reads) |
-| `erpl_rfc_max_threads` | UINTEGER | 0 | Default for the `threads` named parameter; `0` lets erpl choose |
+| `erpl_rfc_max_threads` | UINTEGER | 4 | RFC calls one `sap_read_table` scan may have in flight, across its columns or partitions; `0` removes the limit. Default for the `threads` named parameter. See [Tuning large reads](#tuning-large-reads) |
 | `erpl_rfc_partitions` | UBIGINT | 0 | Split a `sap_read_table` scan into this many row ranges read in parallel. `0` reads in one pass, parallelising across columns instead. See [Narrow tables](#narrow-tables-use-partitions-not-threads) |
 | `erpl_rfc_partition_window_rows` | UBIGINT | 0 | Rows a partition worker claims at a time; `0` uses one RFC batch per window |
 | `erpl_rfc_pushdown_filters` | BOOLEAN | `true` | Translate SQL `WHERE` predicates into `RFC_READ_TABLE`'s `OPTIONS` table so SAP filters the rows instead of sending them all. Turning it off never changes which rows come back, only how many cross the wire. See [Filter Pushdown](#filter-pushdown) |
@@ -2790,7 +2790,7 @@ one extension applies to the others:
 
 | | Named parameter | Session setting | Meaning |
 |---|---|---|---|
-| Parallelism | `threads` | `erpl_<ext>_max_threads` | How many SAP calls run at once. `0` = let erpl decide |
+| Parallelism | `threads` | `erpl_<ext>_max_threads` | How many SAP calls run at once. Default for `erpl_rfc`: 4 |
 | Fetch granule | `fetch_size` | `erpl_<ext>_fetch_size` | How much is asked for per round-trip, in the protocol's own unit |
 
 ```sql
@@ -2805,6 +2805,15 @@ SET erpl_rfc_max_threads = 8;
 The unit of `fetch_size` follows the protocol: for `sap_read_table` it is
 **concurrent result rows** (projected columns x per-column batch), which is what
 bounds the SAP SDK's own buffer on wide tables.
+
+**`sap_read_table` has at most 4 RFC calls in flight** unless `threads` or
+`erpl_rfc_max_threads` say otherwise (the query wins; both can raise or lower it). Each call holds a
+dialog work process of the SAP system while it runs, and reading every column of a wide table at
+once takes all of them: a 31-column table has hung a system with 24. `0` removes the limit, one
+call per column or per partition; use it only where you know the system has that many work
+processes to spare. The limit is per scan: a query that joins two tables reads with up to 4 calls
+for each. DuckDB's own `threads` setting caps it too. Inside an explicit transaction the calls are
+serial.
 
 **Both are transport settings only.** Every value returns exactly the same rows;
 they trade memory against round-trips, nothing else. Lower `fetch_size` to cap
@@ -2822,11 +2831,12 @@ names for one knob, not two knobs.
 #### Narrow tables: use `partitions`, not `threads`
 
 `threads` parallelises across **columns** — one concurrent `RFC_READ_TABLE` call per
-projected column. That suits a wide extract and does nothing for a narrow one: a
+projected column, at most 4 at a time by default. That suits a wide extract and does nothing for a narrow one: a
 single-column scan issues one call, and `threads` has nothing to spread.
 
 `partitions` splits the **rows** instead. Each worker claims a window of the table and
-reads it with `ROWSKIPS`/`ROWCOUNT`:
+reads it with `ROWSKIPS`/`ROWCOUNT`. A worker has one call in flight, so the limit above holds for
+the workers too: `partitions = 8` runs 4 at a time unless `threads` is raised.
 
 ```sql
 SELECT * FROM sap_read_table('DD02L', partitions = 8);
@@ -2835,7 +2845,8 @@ SELECT * FROM sap_read_table('DD02L', partitions = 8);
 SET erpl_rfc_partitions = 8;
 ```
 
-**What to expect.** Measured on a 164,664-row single-column extract, release build:
+**What to expect.** Measured on a 164,664-row single-column extract, release build, with `threads` at
+least as high as `partitions`:
 
 | `partitions` | 1 | 2 | 4 | 8 | 16 |
 |---|---|---|---|---|---|

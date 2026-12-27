@@ -54,11 +54,6 @@ namespace duckdb
 
         auto table_name = input.inputs[0].ToString();
         auto &named_params = input.named_parameters;
-        // Per-query `threads` wins; otherwise the erpl_rfc_max_threads session default;
-        // otherwise 0, which means erpl decides (one RFC call per projected column).
-        auto max_read_threads = named_params.find("THREADS") != named_params.end()
-                                    ? named_params["THREADS"].GetValue<unsigned int>()
-                                    : GetRfcMaxThreads();
         auto limit = named_params.find("MAX_ROWS") != named_params.end()
                                     ? named_params["MAX_ROWS"].GetValue<unsigned int>()
                                     : 0;
@@ -94,9 +89,12 @@ namespace duckdb
                                 ? named_params["FETCH_SIZE"].GetValue<unsigned int>()
                                 : 0;
 
-        auto bind_data = make_uniq<RfcReadTableBindData>(table_name, max_read_threads, limit,
+        auto bind_data = make_uniq<RfcReadTableBindData>(table_name, /*max_read_threads=*/0, limit,
                                                          rtf_opts,
                                                          &DefaultRfcConnectionFactory, context);
+        if (named_params.find("THREADS") != named_params.end()) {
+            bind_data->SetThreads(named_params["THREADS"].GetValue<unsigned int>());
+        }
         if (!secret_name.empty()) {
             bind_data->SetSecretName(secret_name);
         }
@@ -222,7 +220,8 @@ namespace duckdb
             window = batch_size;
         }
         auto scheduler = make_uniq<RfcRowWindowScheduler>(window, batch_size, limit, rowskips);
-        return make_uniq<RfcReadTableScanState>(partitions, std::move(scheduler));
+        // A worker has one call in flight at a time, so the limit is on the workers.
+        return make_uniq<RfcReadTableScanState>(bind_data.ConcurrentCalls(context, partitions), std::move(scheduler));
     }
 
     static unique_ptr<LocalTableFunctionState> RfcReadTableInitLocalState(ExecutionContext &context,

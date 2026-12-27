@@ -72,12 +72,6 @@ namespace duckdb
     void SetRfcPushdownFilters(bool enabled) { g_rfc_pushdown_filters.store(enabled, std::memory_order_relaxed); }
     bool GetRfcPushdownFilters()             { return g_rfc_pushdown_filters.load(std::memory_order_relaxed); }
 
-    // Session default for the `threads` named parameter.  0 means "erpl decides",
-    // which today is one RFC call per projected column.
-    static std::atomic<unsigned int> g_rfc_max_threads{0};
-    void SetRfcMaxThreads(unsigned int n) { g_rfc_max_threads.store(n, std::memory_order_relaxed); }
-    unsigned int GetRfcMaxThreads()       { return g_rfc_max_threads.load(std::memory_order_relaxed); }
-
     // Row-range partitioning.  Off by default: a partitioned scan returns rows in
     // worker-completion order, whereas RFC_READ_TABLE is called with GET_SORTED='X'
     // and an unpartitioned scan returns them sorted.  That is an observable change,
@@ -153,7 +147,6 @@ namespace duckdb
                                                ClientContext &client_context)
         : table_name(std::move(table_name)),
           limit(limit),
-          max_threads(max_read_threads),
           read_table_function(function_options.function_name),
           read_table_delimiter(function_options.delimiter),
           read_table_function_source(function_options.function_source),
@@ -161,7 +154,24 @@ namespace duckdb
           allow_fallback(function_options.AllowsFallback()),
           connection_factory(connection_factory),
           client_context(client_context)
-    { }
+    {
+        // 0 is what callers without a THREADS parameter pass, not a wish for no limit.
+        if (max_read_threads > 0) {
+            SetThreads((unsigned int)max_read_threads);
+        }
+    }
+
+    idx_t RfcReadTableBindData::ConcurrentCalls(ClientContext &context, idx_t wanted) const
+    {
+        idx_t limit = DEFAULT_RFC_MAX_THREADS;
+        Value setting;
+        if (threads) {
+            limit = *threads;
+        } else if (context.TryGetCurrentSetting("erpl_rfc_max_threads", setting)) {
+            limit = setting.GetValue<unsigned int>();
+        }
+        return limit == 0 ? wanted : std::min<idx_t>(limit, wanted);
+    }
 
     void RfcReadTableBindData::PrepareForExecution(ClientContext &context)
     {
@@ -2333,20 +2343,15 @@ namespace duckdb
         effective_max_batch_size = RfcReadColumnStateMachine::MaxBatchSizeForColumnCount(
             (unsigned int)active.size(), EffectiveFetchSize());
 
-        // When max_threads > 0, the user wants at most that many concurrent
-        // RFC calls. Enforce by scheduling tasks in batches. Each batch is
-        // one full TaskExecutor cycle: schedule, WorkOnTasks (which blocks
-        // until all batch tasks finish), repeat.
+        // At most ConcurrentCalls() RFC calls at once: schedule that many tasks, wait
+        // for all of them (WorkOnTasks), schedule the next ones.
         //
         // We deliberately do NOT call scheduler.SetThreads(): that mutates
         // the global TaskScheduler::requested_thread_count, which gets
         // applied at end-of-query via ClientContext::CleanupInternal ->
         // RelaunchThreads, leaking the per-query setting into the rest of
         // the session.
-        idx_t batch_size = active.size();
-        if (max_threads > 0 && max_threads < batch_size) {
-            batch_size = max_threads;
-        }
+        idx_t batch_size = ConcurrentCalls(context, active.size());
         if (in_luw) {
             // One session for the whole transaction: its calls are serial anyway.
             batch_size = 1;

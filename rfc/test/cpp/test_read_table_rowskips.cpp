@@ -4,13 +4,17 @@
 #include "duckdb_compat.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <limits>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <vector>
 
 #include "sap_rfc.hpp"
 #include "scanner_read_table.hpp"
+#include "erpl_rfc_extension.hpp"
 
 using namespace duckdb;
 
@@ -21,6 +25,21 @@ struct RfcReadTableRowSkipsTestAccess {
 		bind.column_types = {RfcType::FromTypeName("CHAR", 10, 0)};
 		bind.column_widths = {10};
 		bind.projected_to_rfc_column = {0};
+		bind.align_rows = false;
+	}
+
+	// `count` projected columns, so a step has that many column reads to run.
+	static void SetupColumns(RfcReadTableBindData &bind, idx_t count) {
+		bind.column_names.clear();
+		bind.column_types.clear();
+		bind.column_widths.clear();
+		bind.projected_to_rfc_column.clear();
+		for (idx_t i = 0; i < count; i++) {
+			bind.column_names.push_back("C" + std::to_string(i));
+			bind.column_types.push_back(RfcType::FromTypeName("CHAR", 10, 0));
+			bind.column_widths.push_back(10);
+			bind.projected_to_rfc_column.push_back(i);
+		}
 		bind.align_rows = false;
 	}
 
@@ -662,4 +681,104 @@ TEST_CASE("RfcRowWindowScheduler supports start_rowskips with alignment, concurr
 			REQUIRE(sched.Claim(c) == RfcRowWindowScheduler::ClaimResult::ADDRESS_LIMIT);
 		}
 	}
+}
+
+// ---------------------------------------------------------------------------
+// How many RFC calls a step has in flight
+// ---------------------------------------------------------------------------
+
+namespace {
+
+std::atomic<int> g_calls_in_flight{0};
+std::atomic<int> g_calls_peak{0};
+
+// Stands for SAP: every column read asks for its connection first. It stays long
+// enough for every read that runs at the same time to arrive, then fails.
+std::shared_ptr<RfcConnection> CountingConnectionFactory(ClientContext &) {
+	auto now = ++g_calls_in_flight;
+	auto peak = g_calls_peak.load();
+	while (now > peak && !g_calls_peak.compare_exchange_weak(peak, now)) {
+	}
+	std::this_thread::sleep_for(std::chrono::milliseconds(300));
+	--g_calls_in_flight;
+	throw InvalidInputException("no SAP here");
+}
+
+// The number of column reads of a 12-column scan that run at the same time.
+int PeakCalls(Connection &con, std::optional<unsigned int> threads = std::nullopt) {
+	RfcReadTableBindData bind("T", 0, 0, ReadTableFunctionOptions {}, &CountingConnectionFactory, *con.context);
+	if (threads) {
+		bind.SetThreads(*threads);
+	}
+	RfcReadTableRowSkipsTestAccess::SetupColumns(bind, 12);
+	auto machines = bind.CreateWindowStateMachines();
+	for (idx_t i = 0; i < machines.size(); i++) {
+		machines[i].SetActive(i);
+	}
+	DataChunk chunk;
+	chunk.Initialize(Allocator::DefaultAllocator(), vector<LogicalType>(12, LogicalType::VARCHAR));
+	g_calls_peak = 0;
+	REQUIRE_THROWS(bind.Step(*con.context, chunk, machines));
+	return g_calls_peak.load();
+}
+
+void RunSql(Connection &con, const std::string &sql) {
+	auto result = con.Query(sql);
+	INFO(result->ToString());
+	REQUIRE_FALSE(result->HasError());
+}
+
+} // namespace
+
+TEST_CASE("a scan has at most 4 column reads in flight unless told otherwise", "[erpl_rfc][threads]") {
+	DuckDB db(nullptr);
+	db.LoadStaticExtension<ErplRfcExtension>();
+	Connection con(db);
+	// More workers than columns: only erpl holds the reads back.
+	RunSql(con, "SET threads = 16");
+
+	REQUIRE(PeakCalls(con) == 4);
+	// THREADS of the query, which wins over the setting.
+	REQUIRE(PeakCalls(con, 6) == 6);
+
+	RunSql(con, "SET erpl_rfc_max_threads = 2");
+	REQUIRE(PeakCalls(con) == 2);
+	REQUIRE(PeakCalls(con, 6) == 6);
+
+	RunSql(con, "SET erpl_rfc_max_threads = 8");
+	REQUIRE(PeakCalls(con) == 8);
+	REQUIRE(PeakCalls(con, 3) == 3);
+
+	// 0: one call per column.
+	RunSql(con, "SET erpl_rfc_max_threads = 0");
+	REQUIRE(PeakCalls(con) == 12);
+
+	RunSql(con, "RESET erpl_rfc_max_threads");
+	REQUIRE(PeakCalls(con) == 4);
+	// THREADS = 0 removes the limit for one query.
+	REQUIRE(PeakCalls(con, 0) == 12);
+	Value shown;
+	REQUIRE(static_cast<bool>(con.context->TryGetCurrentSetting("erpl_rfc_max_threads", shown)));
+	REQUIRE(shown.GetValue<unsigned int>() == 4);
+}
+
+TEST_CASE("the limit holds for the workers of a partitioned scan", "[erpl_rfc][threads]") {
+	DuckDB db(nullptr);
+	db.LoadStaticExtension<ErplRfcExtension>();
+	Connection con(db);
+	// A worker reads one column at a time: as many workers as calls in flight.
+	auto workers = [&](idx_t partitions, std::optional<unsigned int> threads) {
+		RfcReadTableBindData bind("T", 0, 0, ReadTableFunctionOptions {}, &CountingConnectionFactory,
+		                          *con.context);
+		if (threads) {
+			bind.SetThreads(*threads);
+		}
+		return bind.ConcurrentCalls(*con.context, partitions);
+	};
+	REQUIRE(workers(8, std::nullopt) == 4);
+	REQUIRE(workers(2, std::nullopt) == 2);
+	REQUIRE(workers(8, 6) == 6);
+	REQUIRE(workers(8, 0) == 8);
+	RunSql(con, "SET erpl_rfc_max_threads = 1");
+	REQUIRE(workers(8, std::nullopt) == 1);
 }

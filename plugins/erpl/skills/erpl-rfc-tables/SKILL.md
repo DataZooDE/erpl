@@ -61,7 +61,7 @@ tracking; for recurring incremental loads see `erpl-choose-interface`.
 | `MAX_ROWS` | Stop after this many rows (`0` = all), counted after `ROWSKIPS` |
 | `ROWSKIPS` | Skip this many leading rows server-side (`0` = none; max `2147483647`) |
 | `WHOLE_ROWS` | `true`: all columns of a row in one call, `false`: never. Unset: only where the key repeats or SAP cannot sort by it |
-| `threads` | Parallel calls across *columns* (wide tables). `0` = erpl decides |
+| `threads` | RFC calls in flight at once (default 4, partitions included). `0` = no limit: one per column, can hang SAP |
 | `partitions` | Parallel workers across *rows* (narrow, long tables). Rows unordered |
 | `fetch_size` | Concurrent result rows per round-trip; transport only |
 | `READ_TABLE_FUNCTION` / `READ_TABLE_DELIMITER` | Alternative reader FM and its delimiter |
