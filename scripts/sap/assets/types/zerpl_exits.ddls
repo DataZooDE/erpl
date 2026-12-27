@@ -23,5 +23,16 @@ define view ZERPL_EXITS as select from zerpl_types_bv {
       cast(cast(cast(-123 as abap.int4) as abap.dec(9,5)) as kursf)       as p_excrt,
       cast(cast('20240131' as abap.dats) as gbdat)              as d_pdate,
       cast(cast('134502' as abap.tims) as schedman_stime)       as t_timlo,
-      cast(cast(361 as abap.int4) as s_fltime)                  as i_sdura
+      cast(cast(361 as abap.int4) as s_fltime)                  as i_sdura,
+      // A number of its own in every row, with zero and negative ones: shows whether the
+      // two outputs are matched row by row.
+      cast(case row_id
+             when 'MAX'    then 1439
+             when 'NEG'    then -61
+             when 'ZERO'   then 0
+             when 'SMALL'  then 1
+             when 'JPY'    then 2400
+             when 'NONBMP' then -1
+             else               100
+           end as s_fltime)                                     as i_vary
 }

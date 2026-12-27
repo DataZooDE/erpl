@@ -154,15 +154,28 @@ column whose domain has a conversion exit: the server writes it there as the exi
 `SDURA` the number 361 is `6:01`). Other types arrive without their exit (`ALPHA`, `MATN1`, `CUNIT`,
 `ISOLA`, date and time exits). ERPL therefore reads the stored number of such a column from the
 fixed-width output, and the other columns of the query from the second one where they need it. That
-takes a key that both outputs write alike: `CHAR`, `NUMC`, `DATS` and `TIMS` fields only. The query
-fails, naming the column, if it also needs the second output for a `STRING` or `RAW` column (or more
-than 512 characters with the key) and
+takes a key that both outputs write alike: `CHAR`, `NUMC`, `DATS` and `TIMS` fields only. A query that
+selects one column has nothing to match and always works. With two or more columns, the query fails,
+naming the column, if it also needs the second output for a `STRING` or `RAW` column (or one with more
+than 512 characters together with the key) and
 
 - the column with the exit is a key field (selected or not), or
-- another key field is of a type that the two outputs write differently.
+- another key field is of a type that the two outputs write differently, or
+- the column with the exit has more than 512 characters together with the key.
 
 The column with the exit itself has the limits of the fixed-width output: nine digits for `FLTP`, and
 no room for the sign of the longest negative integers.
+
+**One case still rounds another `FLTP` column to nine digits.** If the key cannot match the two outputs
+(it has the exit, or a number, `FLTP` or `RAW` field) and the query needs no `STRING`, `RAW` or very wide
+column, all columns come from the fixed-width output, so a plain `FLTP` column next to the column with
+the exit has nine digits there. Select it without that column to get all of them. The same holds for
+every `FLTP` column of a query with such a column under `WHOLE_ROWS = true`, which reads a row in one
+call and so from one output, and for a view that SAP cannot sort, which is always read that way.
+
+Where the columns of a query come from both outputs and the key then repeats, the read does not go on with
+whole rows, which would round: it fails with "several rows have the same key". Add a filter that leaves
+one row per key, read fewer columns, or ask for `WHOLE_ROWS = true` if nine digits will do.
 
 Next to a `DECFLOAT` or `UTCLONG` column, or on a system without SAP Note 2246160:
 

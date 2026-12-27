@@ -46,7 +46,9 @@ struct RfcReadTableRowSkipsTestAccess {
 
 	// A table with these key fields and columns, read by a system that has ET_DATA.
 	using Fields = std::vector<std::pair<std::string, RfcType>>;
-	static void SetupTable(RfcReadTableBindData &bind, const Fields &keys, const Fields &columns) {
+	// Every field is 10 wide, unless `key_width` says how wide the keys are together.
+	static void SetupTable(RfcReadTableBindData &bind, const Fields &keys, const Fields &columns,
+	                       unsigned int key_width = 0) {
 		auto desc = std::make_shared<ReadTableFunctionDescriptor>();
 		desc->function_name = "RFC_READ_TABLE";
 		desc->result_path = "/DATA";
@@ -60,6 +62,9 @@ struct RfcReadTableRowSkipsTestAccess {
 			bind.align_key_fields.push_back(key.first);
 			bind.align_key_types.push_back(key.second);
 			bind.align_key_width += 11;
+		}
+		if (key_width) {
+			bind.align_key_width = key_width + 1;
 		}
 		bind.column_names.clear();
 		bind.column_types.clear();
@@ -880,7 +885,7 @@ TEST_CASE("a column with a conversion exit never turns row alignment off silentl
 		REQUIRE_FALSE(bind.ReadsExtended(1));
 	}
 	SECTION("a key with the exit and a column only ET_DATA carries: an error that names the key") {
-		Access::SetupTable(bind, {{"DURATION", converted}}, {{"HASH", raw}});
+		Access::SetupTable(bind, {{"DURATION", converted}}, {{"NAME", text}, {"HASH", raw}});
 		REQUIRE_THROWS_WITH(Access::Select(bind), Catch::Matchers::Contains("key column 'DURATION'") &&
 		                                              Catch::Matchers::Contains("conversion exit"));
 	}
@@ -890,6 +895,67 @@ TEST_CASE("a column with a conversion exit never turns row alignment off silentl
 		REQUIRE_THROWS_WITH(Access::Select(bind), Catch::Matchers::Contains("'DURATION'") &&
 		                                              Catch::Matchers::Contains("key column 'AMOUNT'"));
 	}
+}
+
+TEST_CASE("one column next to a conversion exit needs no matching", "[erpl_rfc][read_table_func]") {
+	DuckDB db(nullptr);
+	db.LoadStaticExtension<ErplRfcExtension>();
+	Connection con(db);
+	RfcReadTableBindData bind("T", 0, 0, ReadTableFunctionOptions {}, &DefaultRfcConnectionFactory, *con.context);
+	using Access = RfcReadTableRowSkipsTestAccess;
+	auto text = RfcType::FromTypeName("CHAR", 10, 0);
+	auto raw = RfcType::FromTypeName("RAW", 16, 0);
+	auto converted = RfcType::FromTypeName("INT4", 10, 0);
+	converted.SetConversionExit();
+
+	SECTION("a key too wide to stand next to the column in DATA") {
+		Access::SetupTable(bind, {{"LONG", RfcType::FromTypeName("CHAR", 505, 0)}}, {{"DURATION", converted}}, 505);
+		REQUIRE_NOTHROW(Access::Select(bind));
+		REQUIRE_FALSE(bind.AlignsRows());
+		REQUIRE_FALSE(bind.ReadsExtended(0));
+	}
+	SECTION("a key with the exit and one RAW column") {
+		Access::SetupTable(bind, {{"DURATION", converted}}, {{"HASH", raw}});
+		REQUIRE_NOTHROW(Access::Select(bind));
+		REQUIRE_FALSE(bind.AlignsRows());
+		REQUIRE_FALSE(bind.ReadsExtended(0));
+	}
+	SECTION("a key DATA spells differently and a column too wide for DATA next to it") {
+		auto packed = RfcType::FromTypeName("DEC", 10, 0);
+		Access::SetupTable(bind, {{"AMOUNT", packed}}, {{"DURATION", converted}}, 505);
+		REQUIRE_NOTHROW(Access::Select(bind));
+		REQUIRE_FALSE(bind.AlignsRows());
+	}
+	SECTION("two columns and a key too wide for DATA: erpl's error, not SAP's") {
+		Access::SetupTable(bind, {{"LONG", RfcType::FromTypeName("CHAR", 505, 0)}},
+		                   {{"DURATION", converted}, {"NAME", text}}, 505);
+		REQUIRE_THROWS_WITH(Access::Select(bind), Catch::Matchers::Contains("'DURATION'") &&
+		                                              Catch::Matchers::Contains("512 characters"));
+	}
+}
+
+TEST_CASE("a plain FLTP next to a converted column is cut where the key cannot match the outputs",
+          "[erpl_rfc][read_table_func]") {
+	DuckDB db(nullptr);
+	db.LoadStaticExtension<ErplRfcExtension>();
+	Connection con(db);
+	RfcReadTableBindData bind("T", 0, 0, ReadTableFunctionOptions {}, &DefaultRfcConnectionFactory, *con.context);
+	using Access = RfcReadTableRowSkipsTestAccess;
+	auto converted = RfcType::FromTypeName("INT4", 10, 0);
+	converted.SetConversionExit();
+	auto number = RfcType::FromTypeName("FLTP", 16, 16);
+
+	Access::SetupTable(bind, {{"N", RfcType::FromTypeName("INT4", 10, 0)}},
+	                   {{"DURATION", converted}, {"VALUE", number}});
+	Access::Select(bind);
+	REQUIRE(bind.AlignsRows());
+	REQUIRE_FALSE(bind.ReadsExtended(1));
+	// With a text key the FLTP comes whole from ET_DATA, and whole rows cannot take over.
+	Access::SetupTable(bind, {{"ID", RfcType::FromTypeName("CHAR", 10, 0)}},
+	                   {{"DURATION", converted}, {"VALUE", number}});
+	Access::Select(bind);
+	REQUIRE(bind.ReadsExtended(1));
+	REQUIRE(bind.ReadsMixed());
 }
 
 TEST_CASE("the fetch budget is shared by the workers that run", "[erpl_rfc][threads]") {

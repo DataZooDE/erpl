@@ -21,6 +21,8 @@ struct FakeSap {
 	std::map<std::string, std::vector<std::string>> rows;
 	std::mt19937 random {42};
 	bool sorted = true;
+	// Whether a call can ask for the rows of one key.
+	bool filters = true;
 	idx_t calls = 0;
 	idx_t most_rows = 0;
 	// Called before every call, to change the table meanwhile.
@@ -55,6 +57,9 @@ struct FakeSap {
 		}
 		std::vector<std::string> all;
 		for (auto &entry : rows) {
+			if (like && !filters) {
+				throw std::runtime_error("this key cannot be filtered");
+			}
 			if (like && entry.first != KeyOf(*like)) {
 				continue;
 			}
@@ -72,8 +77,10 @@ struct FakeSap {
 		most_rows = std::max<idx_t>(most_rows, page.size());
 		return page;
 	}
-	RfcWholeRowPager Pager(idx_t page_rows, idx_t max_rows = 0, idx_t max_call_rows = 0, bool with_key = true) {
+	RfcWholeRowPager Pager(idx_t page_rows, idx_t max_rows = 0, idx_t max_call_rows = 0, bool with_key = true,
+	                       bool can_filter = true) {
 		RfcWholeRowPager::Limits limits;
+		limits.can_filter = can_filter;
 		limits.page_rows = page_rows;
 		limits.max_rows = max_rows;
 		limits.max_call_rows = max_call_rows;
@@ -269,5 +276,55 @@ TEST_CASE("whole rows: a table that changes meanwhile is noticed", "[read_table]
 		auto before = sap.All().size();
 		sap.before_call = [&](idx_t call) { if (call == 2) { sap.Add(FakeSap::Key(99), 40); } };
 		REQUIRE(ReadAll(sap.Pager(16)).size() == before + 40);
+	}
+}
+
+TEST_CASE("whole rows: a key that cannot be filtered is read in one call", "[erpl_rfc][read_table_func][whole_rows]") {
+	// Three full pages of different keys, as an FLTP key has them.
+	auto table = [] {
+		FakeSap sap;
+		sap.filters = false;
+		for (idx_t k = 0; k < 24; k++) {
+			sap.Add(FakeSap::Key(k), 1);
+		}
+		return sap;
+	};
+	auto pager = [](FakeSap &sap, idx_t max_rows = 0, idx_t max_call_rows = 100) {
+		return sap.Pager(8, max_rows, max_call_rows, true, false);
+	};
+
+	SECTION("all rows") {
+		auto sap = table();
+		REQUIRE(ReadAll(pager(sap)) == sap.All());
+		REQUIRE(sap.calls == 1);
+	}
+	SECTION("MAX_ROWS of more than a page are the first in key order") {
+		auto sap = table();
+		auto rows = ReadAll(pager(sap, 10));
+		REQUIRE(rows.size() == 10);
+		REQUIRE(rows.front() == sap.All().front());
+		REQUIRE(rows.back() == sap.All()[9]);
+		REQUIRE(sap.most_rows == 10);
+	}
+	SECTION("behind the rows the column reads returned") {
+		for (idx_t max_rows : {0, 20}) {
+			auto sap = table();
+			auto rest = pager(sap, max_rows);
+			rest.ResumeAfter(5, FakeSap::Key(4));
+			auto rows = ReadAll(std::move(rest));
+			auto all = sap.All();
+			REQUIRE(rows == std::vector<std::string>(all.begin() + 5, all.begin() + (max_rows ? max_rows : 24)));
+		}
+	}
+	SECTION("behind rows that are no longer there") {
+		auto sap = table();
+		auto rest = pager(sap);
+		rest.ResumeAfter(5, FakeSap::Key(7));
+		REQUIRE_THROWS_WITH(rest.Next(), Catch::Matchers::Contains("changed"));
+	}
+	SECTION("more rows than one call may return") {
+		auto sap = table();
+		auto few = pager(sap, 0, 16);
+		REQUIRE_THROWS_WITH(few.Next(), Catch::Matchers::Contains("only a single RFC call"));
 	}
 }

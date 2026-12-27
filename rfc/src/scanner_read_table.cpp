@@ -307,6 +307,12 @@ namespace duckdb
         if ((whole_rows && !*whole_rows) || bind_data.GetRowSkips() > 0) {
             return false;
         }
+        // Columns of both outputs: whole rows take one for all of them, DATA, which would
+        // cut the FLTP and large integers that the column reads return whole. A view that
+        // SAP does not sort has no column reads to differ from.
+        if (bind_data.ReadsMixed() && !bind_data.IsSortRefused()) {
+            return false;
+        }
         std::string why_not;
         auto reader = RfcWholeRowReader::Create(bind_data, state.column_ids, why_not);
         if (!reader || !reader->ResumeAfter(state.rows_returned, state.last_key)) {

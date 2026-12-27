@@ -15,6 +15,14 @@ namespace duckdb
 {
     // RfcWholeRowPager ----------------------------------------------------------------
 
+    static std::string ChangedMessage(const std::string &table_name)
+    {
+        return StringUtil::Format(
+            "sap_read_table('%s'): the table changed while it was being read, or a row returned before has the "
+            "same key as a later one. Run the query again with WHOLE_ROWS = true, while nothing writes to the "
+            "table.", SanitizeForErrorMessage(table_name));
+    }
+
     RfcWholeRowPager::RfcWholeRowPager(std::string table_name_p, Fetch fetch_p, KeyOf key_of_p, Limits limits_p)
         : table_name(std::move(table_name_p)), fetch(std::move(fetch_p)), key_of(std::move(key_of_p)), limits(limits_p)
     {
@@ -51,6 +59,9 @@ namespace duckdb
             } else if (!key_of) {
                 rows = ReadAtOnce();
                 finished = true;
+            } else if (!limits.can_filter) {
+                rows = ReadRestAtOnce();
+                finished = true;
             } else {
                 rows = ReadPage();
             }
@@ -77,8 +88,27 @@ namespace duckdb
                 "sap_read_table('%s'): more than %llu rows %s, and only a single RFC call reads them without losing "
                 "or repeating any. Add a FILTER or MAX_ROWS, or raise FETCH_SIZE to at least the number of rows.",
                 SanitizeForErrorMessage(table_name), (unsigned long long)most,
-                like ? "have the same key" : "have no key that sorts them");
+                like ? "have the same key" : "have no key that pages can be cut by");
         }
+        return rows;
+    }
+
+    // No pages: the last key of one could not be asked for. The rows returned before have a
+    // key each of their own and are the first in key order.
+    std::vector<std::string> RfcWholeRowPager::ReadRestAtOnce()
+    {
+        const auto before = returned;
+        returned = 0;
+        auto rows = ReadAtOnce();
+        returned = before;
+        if (before == 0) {
+            return rows;
+        }
+        if (rows.size() < before || key_of(rows[before - 1]) != done_key ||
+            (rows.size() > before && key_of(rows[before]) <= done_key)) {
+            throw InvalidInputException(ChangedMessage(table_name));
+        }
+        rows.erase(rows.begin(), rows.begin() + before);
         return rows;
     }
 
@@ -111,10 +141,7 @@ namespace duckdb
             done += has_done_key && key <= done_key ? 1 : 0;
         }
         if (done != overlap) {
-            throw InvalidInputException(
-                "sap_read_table('%s'): the table changed while it was being read, or a row returned before has the "
-                "same key as a later one. Run the query again with WHOLE_ROWS = true, while nothing writes to the "
-                "table.", SanitizeForErrorMessage(table_name));
+            throw InvalidInputException(ChangedMessage(table_name));
         }
         if (rows.size() < limits.page_rows) {
             finished = true;
@@ -217,6 +244,9 @@ namespace duckdb
         // SAP rejects GET_SORTED for a view that has no key besides the client, and for some that
         // have one: then this reader is made again without it (IsSortRefused).
         reader->sorted = reader->key_count > 0 && desc->HasParam("GET_SORTED");
+        for (idx_t k = 0; k < reader->key_count; k++) {
+            limits.can_filter &= RfcExtendedOutput::CanFilter(fields[k].type);
+        }
         RfcWholeRowPager::KeyOf key_of;
         if (reader->sorted) {
             key_of = [self](const std::string &row) { return self->SortKey(row); };

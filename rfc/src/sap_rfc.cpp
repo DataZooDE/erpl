@@ -981,6 +981,20 @@ namespace duckdb
         return digits;
     }
 
+    bool RfcExtendedOutput::CanFilter(const RfcType &type)
+    {
+        switch (type.GetTypeId()) {
+            case RFCTYPE_CHAR:
+            case RFCTYPE_NUM:
+            case RFCTYPE_DATE:
+            case RFCTYPE_TIME:
+            case RFCTYPE_BYTE:
+                return true;
+            default:
+                return IsExactNumber(type);
+        }
+    }
+
     std::string RfcExtendedOutput::SortText(const RfcType &type, const std::string &cell)
     {
         if (type.GetTypeId() == RFCTYPE_FLOAT) {
@@ -1440,7 +1454,8 @@ namespace duckdb
         // RfcExtendedOutput. It spells RAW and number keys differently from DATA, so every
         // column of the scan goes through it, except an integer or FLTP with a conversion
         // exit, which only DATA has as stored: its rows are matched by keys that both
-        // outputs spell alike, and where that is not possible the scan fails.
+        // outputs spell alike, and where that is not possible the scan fails. A single column
+        // needs no matching.
         // If a column's type cannot go through it, as DECFLOAT and UTCLONG, the scan is not
         // aligned; with only the key RAW or an integer, DATA and the cut key it is.
         // A cut integer then fails loudly when it is converted; in the key it makes rows look
@@ -1454,7 +1469,7 @@ namespace duckdb
         if (align_key_fields.empty() || !desc || desc->result_path != "/DATA") {
             return;
         }
-        bool any_data_column = false;
+        idx_t data_column_count = 0;
         bool data_carries = true;
         // Whether ET_DATA would carry everything, did it not apply conversion exits.
         bool extended_carries = RfcExtendedOutput::IsAvailable(*desc);
@@ -1487,7 +1502,7 @@ namespace duckdb
             if (IsRowIdColumnId(column_id)) {
                 continue;
             }
-            any_data_column = true;
+            data_column_count++;
             auto &type = column_types[column_id];
             data_carries &= !type.IsStringType() && type.GetTypeId() != RFCTYPE_BYTE &&
                             column_widths[column_id] + 1 + align_key_width <= RfcReadRowAlignment::MAX_DATA_WIDTH;
@@ -1496,13 +1511,23 @@ namespace duckdb
                 converted_columns.push_back(column_id);
             }
         }
-        if (!any_data_column) {
+        if (data_column_count == 0) {
             return;
         }
         bool wants_extended = extended_carries && (!data_carries || data_cuts);
+        // A column with an exit comes from DATA, with the key next to it.
+        idx_t too_wide = DConstants::INVALID_INDEX;
+        for (auto column_id : converted_columns) {
+            if (column_widths[column_id] + 1 + align_key_width > RfcReadRowAlignment::MAX_DATA_WIDTH) {
+                too_wide = column_id;
+            }
+        }
         if (converted_key.empty() && converted_columns.empty()) {
             extended_rows = wants_extended;
-        } else if (wants_extended && converted_key.empty() && keys_spelled_alike) {
+        } else if (data_column_count == 1) {
+            // Nothing to match it with: read alone, each column takes the output it needs.
+        } else if (wants_extended && converted_key.empty() && keys_spelled_alike &&
+                   too_wide == DConstants::INVALID_INDEX) {
             extended_rows = true;
             data_columns.insert(converted_columns.begin(), converted_columns.end());
         } else if (wants_extended && !data_carries) {
@@ -1515,14 +1540,20 @@ namespace duckdb
                     "be matched. Leave such columns out.",
                     SanitizeForErrorMessage(table_name), SanitizeForErrorMessage(converted_key), NEEDS_ET_DATA);
             }
+            auto name = SanitizeForErrorMessage(column_names[converted_columns.front()]);
+            if (keys_spelled_alike) {
+                throw InvalidInputException(
+                    "sap_read_table('%s'): column '%s' has a conversion exit and comes from RFC_READ_TABLE's first "
+                    "output, where together with the key it has more than 512 characters. Read it on its own, or "
+                    "leave it out.",
+                    SanitizeForErrorMessage(table_name),
+                    SanitizeForErrorMessage(column_names[too_wide]));
+            }
             throw InvalidInputException(
                 "sap_read_table('%s'): column '%s' has a conversion exit and comes from RFC_READ_TABLE's first "
                 "output, but key column '%s' is spelled differently there than in the second, which this query "
                 "needs for %s. The rows cannot be matched. Leave out '%s' or those columns.",
-                SanitizeForErrorMessage(table_name),
-                SanitizeForErrorMessage(column_names[converted_columns.front()]),
-                SanitizeForErrorMessage(other_key), NEEDS_ET_DATA,
-                SanitizeForErrorMessage(column_names[converted_columns.front()]));
+                SanitizeForErrorMessage(table_name), name, SanitizeForErrorMessage(other_key), NEEDS_ET_DATA, name);
         }
         align_rows = extended_rows || data_carries;
     }

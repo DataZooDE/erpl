@@ -10,5 +10,6 @@ define view ZERPL_FLDUP as select from zerpl_types_bv {
       cast(-2 as abap.fltp) / cast(3 as abap.fltp) as neg_frac,
       // Conversion exits SDURA (hours:minutes) and FLTPD (a date in a float).
       cast(cast(361 as abap.int4) as s_fltime)              as flight_time,
-      cast(cast(20240131 as abap.fltp) as bscl_date_cstic) as day_number
+      cast(cast(20240131 as abap.fltp) as bscl_date_cstic) as day_number,
+      rw
 }

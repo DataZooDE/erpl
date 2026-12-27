@@ -15,7 +15,10 @@
 #              FLIGHT_TIME an INT4 with exit SDURA, DAY_NUMBER an FLTP with exit FLTPD.
 #              ZERPL_EXITSV has a column with a conversion exit for each type, next to
 #              RAW(16); ZERPL_FKEYV is keyed by an FLTP (-20, -3, -0.1, 0, 0.1, 2, 10);
-#              ZERPL_XKEYV is keyed by an INT4 with exit SDURA.
+#              ZERPL_XKEYV is keyed by an INT4 with exit SDURA. I_VARY of ZERPL_EXITSV has a
+#              number of its own in every row. ZERPL_RAWLEN has one row of RAW(127) and
+#              RAW(128), and Z_ERPL_READ_TABLE_NOSWITCH is RFC_READ_TABLE that ignores
+#              USE_ET_DATA_4_RETURN (provision.d/54-read-table-reader.sh).
 # group: [rfc]
 
 require erpl_rfc
@@ -168,6 +171,13 @@ SELECT ROW_ID, RW FROM sap_read_table('ZERPL_XKEYV', COLUMNS = ['ROW_ID','RW'], 
 ----
 key column 'FLIGHT_TIME' has a conversion exit
 
+# one column needs no matching, so it reads
+query III
+SELECT count(*), min(octet_length(RW)), max(octet_length(RW))
+FROM sap_read_table('ZERPL_XKEYV', COLUMNS = ['RW'], THREADS = 4);
+----
+7	16	16
+
 # --- an FLTP key is in the order of its numbers ------------------------------------
 
 query RT
@@ -200,11 +210,130 @@ SELECT NUM, trim(ROW_ID), octet_length(RW) FROM sap_read_table('ZERPL_FKEYV', CO
 -20.0	NEG	16
 -3.0	NONBMP	16
 
-# --- RAW of more than 127 bytes: neither output holds it ----------------------------
-# The second output has 255 characters for it. CATX is the ABAP cross-reference of
-# search helps; RAW1 is RAW(250).
+# --- the two outputs are matched row by row ----------------------------------------
+# Without RW the number comes from the fixed-width output as the only one read; with it,
+# the other columns come from the second output.
+
+statement ok
+CREATE OR REPLACE TABLE stored AS SELECT trim(ROW_ID) AS id, I_VARY AS v
+FROM sap_read_table('ZERPL_EXITSV', COLUMNS = ['ROW_ID','I_VARY'], THREADS = 2);
+
+query TI
+SELECT id, v FROM stored ORDER BY 1;
+----
+BMP10	100
+JPY	2400
+MAX	1439
+NEG	-61
+NONBMP	-1
+SMALL	1
+ZERO	0
+
+statement ok
+CREATE OR REPLACE TABLE mixed AS SELECT trim(ROW_ID) AS id, I_VARY AS v, octet_length(RW) AS n
+FROM sap_read_table('ZERPL_EXITSV', COLUMNS = ['ROW_ID','I_VARY','RW'], THREADS = 2);
+
+query III
+SELECT (SELECT count(*) FROM (SELECT id, v FROM mixed EXCEPT ALL SELECT id, v FROM stored)),
+       (SELECT count(*) FROM (SELECT id, v FROM stored EXCEPT ALL SELECT id, v FROM mixed)),
+       (SELECT count(*) FROM mixed WHERE n = 16);
+----
+0	0	7
+
+statement ok
+CREATE OR REPLACE TABLE stored AS SELECT trim(ROW_ID) AS id, I_VARY AS v
+FROM sap_read_table('ZERPL_EXITSV', COLUMNS = ['ROW_ID','I_VARY'], THREADS = 2, MAX_ROWS = 3);
+
+statement ok
+CREATE OR REPLACE TABLE mixed AS SELECT trim(ROW_ID) AS id, I_VARY AS v, octet_length(RW) AS n
+FROM sap_read_table('ZERPL_EXITSV', COLUMNS = ['ROW_ID','I_VARY','RW'], THREADS = 2, MAX_ROWS = 3);
+
+query III
+SELECT (SELECT count(*) FROM (SELECT id, v FROM mixed EXCEPT ALL SELECT id, v FROM stored)),
+       (SELECT count(*) FROM (SELECT id, v FROM stored EXCEPT ALL SELECT id, v FROM mixed)),
+       (SELECT count(*) FROM mixed WHERE n = 16);
+----
+0	0	3
+
+statement ok
+CREATE OR REPLACE TABLE stored AS SELECT trim(ROW_ID) AS id, I_VARY AS v
+FROM sap_read_table('ZERPL_EXITSV', COLUMNS = ['ROW_ID','I_VARY'], THREADS = 2, ROWSKIPS = 2, MAX_ROWS = 3);
+
+statement ok
+CREATE OR REPLACE TABLE mixed AS SELECT trim(ROW_ID) AS id, I_VARY AS v, octet_length(RW) AS n
+FROM sap_read_table('ZERPL_EXITSV', COLUMNS = ['ROW_ID','I_VARY','RW'], THREADS = 2, ROWSKIPS = 2, MAX_ROWS = 3);
+
+query III
+SELECT (SELECT count(*) FROM (SELECT id, v FROM mixed EXCEPT ALL SELECT id, v FROM stored)),
+       (SELECT count(*) FROM (SELECT id, v FROM stored EXCEPT ALL SELECT id, v FROM mixed)),
+       (SELECT count(*) FROM mixed WHERE n = 16);
+----
+0	0	3
+
+statement ok
+CREATE OR REPLACE TABLE stored AS SELECT trim(ROW_ID) AS id, I_VARY AS v
+FROM sap_read_table('ZERPL_EXITSV', COLUMNS = ['ROW_ID','I_VARY'], THREADS = 2, PARTITIONS = 3);
+
+statement ok
+CREATE OR REPLACE TABLE mixed AS SELECT trim(ROW_ID) AS id, I_VARY AS v, octet_length(RW) AS n
+FROM sap_read_table('ZERPL_EXITSV', COLUMNS = ['ROW_ID','I_VARY','RW'], THREADS = 2, PARTITIONS = 3);
+
+query III
+SELECT (SELECT count(*) FROM (SELECT id, v FROM mixed EXCEPT ALL SELECT id, v FROM stored)),
+       (SELECT count(*) FROM (SELECT id, v FROM stored EXCEPT ALL SELECT id, v FROM mixed)),
+       (SELECT count(*) FROM mixed WHERE n = 16);
+----
+0	0	7
+
+# --- a key that repeats, next to a converted column --------------------------------
+# The column reads would take FL from the second output with all its digits. Whole rows
+# would have to take one output for all, so there is no going on with them by itself.
 
 statement error
-SELECT RAW1 FROM sap_read_table('CATX', COLUMNS = ['RAW1'], THREADS = 1, MAX_ROWS = 10);
+SELECT GRP, FL, FLIGHT_TIME FROM sap_read_table('ZERPL_FLDUPV', COLUMNS = ['GRP','FL','FLIGHT_TIME'], THREADS = 4);
+----
+several rows have the same key
+
+statement error
+SELECT GRP, FLIGHT_TIME, RW FROM sap_read_table('ZERPL_FLDUPV', COLUMNS = ['GRP','FLIGHT_TIME','RW'], THREADS = 4);
+----
+several rows have the same key
+
+# --- a reader that ignores USE_ET_DATA_4_RETURN ------------------------------------
+
+statement error
+SELECT ROW_ID, RW FROM sap_read_table('ZERPL_EXITSV', COLUMNS = ['ROW_ID','RW'], THREADS = 2,
+    read_table_function = 'Z_ERPL_READ_TABLE_NOSWITCH');
+----
+returned its rows in DATA
+
+statement error
+SELECT ROW_ID, RW FROM sap_read_table('ZERPL_EXITSV', COLUMNS = ['ROW_ID','RW'], THREADS = 2,
+    WHOLE_ROWS = true, read_table_function = 'Z_ERPL_READ_TABLE_NOSWITCH');
+----
+returned its rows in DATA
+
+# no rows at all is an answer, not an ignored switch
+loop whole 0 2
+
+query II
+SELECT count(ROW_ID), count(RW) FROM sap_read_table('ZERPL_EXITSV', COLUMNS = ['ROW_ID','RW'], THREADS = 2,
+    FILTER = 'ROW_ID = ''NONE''', WHOLE_ROWS = ${whole}::BOOLEAN, read_table_function = 'Z_ERPL_READ_TABLE_NOSWITCH');
+----
+0	0
+
+endloop
+
+# --- RAW: 127 bytes are read whole, 128 cannot be -----------------------------------
+# The second output has 255 characters for a RAW field.
+
+query IT
+SELECT octet_length(R127), hex(R127) = repeat('AB', 127)
+FROM sap_read_table('ZERPL_RAWLEN', COLUMNS = ['R127'], THREADS = 1);
+----
+127	true
+
+statement error
+SELECT R128 FROM sap_read_table('ZERPL_RAWLEN', COLUMNS = ['R128'], THREADS = 1);
 ----
 127 bytes

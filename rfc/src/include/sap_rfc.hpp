@@ -297,6 +297,8 @@ namespace duckdb
 		// and so that DATA's and ET_DATA's spelling of a value are the same.
 		static std::string SortText(const RfcType &type, const std::string &cell);
 		// The cell as an ABAP literal for OPTIONS; empty when no filter can name it.
+		// Whether FilterLiteral writes values of this type at all: not FLTP, for one.
+		static bool CanFilter(const RfcType &type);
 		static std::string FilterLiteral(const RfcType &type, const std::string &cell);
 		// Splits a row into exactly `field_count` cells; false when it has more or fewer.
 		// With `first_takes_rest`, separators there are too many of belong to the first cell.
@@ -359,6 +361,8 @@ namespace duckdb
 			// Whether this execution reads its rows through RfcExtendedOutput.
 			bool ReadsExtended() const { return extended_rows; }
 			// The same for one column: one that ET_DATA would show converted stays on DATA.
+			// Whether some columns come from DATA and others from RfcExtendedOutput.
+			bool ReadsMixed() const { return !data_columns.empty(); }
 			bool ReadsExtended(idx_t column_idx) const { return extended_rows && !data_columns.count(column_idx); }
 			// Fails the scan if the active, key-aligned machines' last chunks do not
 			// carry the same keys in the same order.

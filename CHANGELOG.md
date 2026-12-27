@@ -83,8 +83,10 @@ LOAD erpl;
   without the note, nine digits are still what arrives.
 - **[rfc]** **Integer and `FLTP` columns with a conversion exit return the stored number** next to a `STRING` or
   `RAW` column: 361 minutes came back as 601 (`SDURA`, `6:01`). The second output holds such a number as the exit
-  shows it, so it is now read from the fixed-width output. Where the key cannot match the two outputs (the key has
-  the exit, or a number or `RAW` field), the query fails and names the column.
+  shows it, so it is now read from the fixed-width output. With two or more columns, where the key cannot match
+  the two outputs (the key has the exit, or a number or `RAW` field), the query fails and names the column. Such
+  a query on a table whose key repeats fails with "several rows have the same key" rather than continue in whole
+  rows, which would round `FLTP` columns.
 - **[rfc]** **A `RAW` column of more than 127 bytes is an error.** It came back as NULL in every row:
   `RFC_READ_TABLE` returns no more than 255 characters of its hex.
 - **[rfc]** **`FLTP` keys are in numeric order.** They were ordered as text, so `MAX_ROWS` or `ROWSKIPS` could
