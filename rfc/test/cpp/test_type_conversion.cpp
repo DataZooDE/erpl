@@ -535,8 +535,8 @@ TEST_CASE("ConvertCsvValue yields the column's declared type for every DDIC type
 TEST_CASE("DATN and TIMN read as DATS and TIMS do", "[sap_function]") {
     auto datn = RfcType::FromTypeName("DATN", 8, 0);
     auto timn = RfcType::FromTypeName("TIMN", 6, 0);
-    REQUIRE(datn.CreateDuckDbType() == LogicalType::DATE);
-    REQUIRE(timn.CreateDuckDbType() == LogicalType::TIME);
+    REQUIRE(datn.CreateDuckDbType().id() == LogicalTypeId::DATE);
+    REQUIRE(timn.CreateDuckDbType().id() == LogicalTypeId::TIME);
 
     REQUIRE(datn.ConvertCsvValue(Value("20260225")) == Value::DATE(2026, 2, 25));
     REQUIRE(timn.ConvertCsvValue(Value("092429")) == Value::TIME(9, 24, 29, 0));
