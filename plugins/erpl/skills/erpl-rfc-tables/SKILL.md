@@ -45,6 +45,19 @@ tracking; for recurring incremental loads see `erpl-choose-interface`.
    `WHOLE_ROWS => true` (then `partitions` has no effect, and `ROWSKIPS` is refused). Views that SAP cannot sort
    ("SAP cannot sort this view by its key") are read in one call as well, up to 1,310,720 rows; use a `FILTER` for more.
 
+10. **"The number does not fit into RFC_READ_TABLE's fixed-width output"** is a negative integer with all its
+    digits on the old output. Leave `DECFLOAT`, `UTCLONG` and integer/`FLTP` columns with a conversion exit out of
+    the query (the second output, SAP Note 2246160, has the whole number).
+11. **`FLTP` with only nine digits** comes from the same old output: the query also uses one of the columns named
+    above, or the system lacks the note, or it has an integer/`FLTP` column with a conversion exit and either
+    `WHOLE_ROWS => true` or a key with a number or `RAW` field. Select the `FLTP` column without it.
+12. **"Has a conversion exit ... cannot be matched"** (or "more than 512 characters"): an integer/`FLTP` column with
+    an exit is only stored on the old output. If it is a key field, the key has a number or `RAW` field, or the
+    column is very wide, it cannot be combined with `STRING`, `RAW` or very wide columns: query those separately.
+    One column on its own always reads. With such a column, a repeating key fails ("several rows have the same
+    key") instead of continuing in whole rows, which would round other `FLTP` columns.
+13. **"No more than 127 bytes"**: `RFC_READ_TABLE` cannot read longer `RAW` columns. Leave them out.
+
 ## `sap_read_table(table_name [, …])`
 
 | Parameter | Meaning |
@@ -55,7 +68,7 @@ tracking; for recurring incremental loads see `erpl-choose-interface`.
 | `MAX_ROWS` | Stop after this many rows (`0` = all), counted after `ROWSKIPS` |
 | `ROWSKIPS` | Skip this many leading rows server-side (`0` = none; max `2147483647`) |
 | `WHOLE_ROWS` | `true`: all columns of a row in one call, `false`: never. Unset: only where the key repeats or SAP cannot sort by it |
-| `threads` | Parallel calls across *columns* (wide tables). `0` = erpl decides |
+| `threads` | RFC calls in flight at once (default 4, partitions included). `0` = no limit: one per column, can hang SAP |
 | `partitions` | Parallel workers across *rows* (narrow, long tables). Rows unordered |
 | `fetch_size` | Concurrent result rows per round-trip; transport only |
 | `READ_TABLE_FUNCTION` / `READ_TABLE_DELIMITER` | Alternative reader FM and its delimiter |
@@ -147,7 +160,7 @@ of amounts.
 | INT1 / INT2 / INT4 / INT8 | TINYINT / SMALLINT / BIGINT / BIGINT | |
 | DEC, CURR, QUAN | DECIMAL(p, s) | precision capped at 38 |
 | FLTP | DOUBLE | |
-| DATS / TIMS | DATE / TIME | the initial value (`00000000` / `000000`) becomes NULL |
+| DATS, DATN / TIMS, TIMN | DATE / TIME | the initial date `00000000` becomes NULL; the initial time `000000` is 00:00:00 |
 | UTCLONG, UTCS, UTCM | TIMESTAMP | |
 | STRING, SSTR, LCHR | VARCHAR | needs `ET_DATA` (gotcha 4) |
 | RAW, LRAW, RAWSTRING | BLOB | decoded from RFC_READ_TABLE's hex; e.g. RAW(16) UUIDs |

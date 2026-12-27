@@ -15,6 +15,14 @@ namespace duckdb
 {
     // RfcWholeRowPager ----------------------------------------------------------------
 
+    static std::string ChangedMessage(const std::string &table_name)
+    {
+        return StringUtil::Format(
+            "sap_read_table('%s'): the table changed while it was being read, or a row returned before has the "
+            "same key as a later one. Run the query again with WHOLE_ROWS = true, while nothing writes to the "
+            "table.", SanitizeForErrorMessage(table_name));
+    }
+
     RfcWholeRowPager::RfcWholeRowPager(std::string table_name_p, Fetch fetch_p, KeyOf key_of_p, Limits limits_p)
         : table_name(std::move(table_name_p)), fetch(std::move(fetch_p)), key_of(std::move(key_of_p)), limits(limits_p)
     {
@@ -51,6 +59,9 @@ namespace duckdb
             } else if (!key_of) {
                 rows = ReadAtOnce();
                 finished = true;
+            } else if (!limits.can_filter) {
+                rows = ReadRestAtOnce();
+                finished = true;
             } else {
                 rows = ReadPage();
             }
@@ -77,8 +88,27 @@ namespace duckdb
                 "sap_read_table('%s'): more than %llu rows %s, and only a single RFC call reads them without losing "
                 "or repeating any. Add a FILTER or MAX_ROWS, or raise FETCH_SIZE to at least the number of rows.",
                 SanitizeForErrorMessage(table_name), (unsigned long long)most,
-                like ? "have the same key" : "have no key that sorts them");
+                like ? "have the same key" : "have no key that pages can be cut by");
         }
+        return rows;
+    }
+
+    // No pages: the last key of one could not be asked for. The rows returned before have a
+    // key each of their own and are the first in key order.
+    std::vector<std::string> RfcWholeRowPager::ReadRestAtOnce()
+    {
+        const auto before = returned;
+        returned = 0;
+        auto rows = ReadAtOnce();
+        returned = before;
+        if (before == 0) {
+            return rows;
+        }
+        if (rows.size() < before || key_of(rows[before - 1]) != done_key ||
+            (rows.size() > before && key_of(rows[before]) <= done_key)) {
+            throw InvalidInputException(ChangedMessage(table_name));
+        }
+        rows.erase(rows.begin(), rows.begin() + before);
         return rows;
     }
 
@@ -111,10 +141,7 @@ namespace duckdb
             done += has_done_key && key <= done_key ? 1 : 0;
         }
         if (done != overlap) {
-            throw InvalidInputException(
-                "sap_read_table('%s'): the table changed while it was being read, or a row returned before has the "
-                "same key as a later one. Run the query again with WHOLE_ROWS = true, while nothing writes to the "
-                "table.", SanitizeForErrorMessage(table_name));
+            throw InvalidInputException(ChangedMessage(table_name));
         }
         if (rows.size() < limits.page_rows) {
             finished = true;
@@ -155,9 +182,11 @@ namespace duckdb
         auto &fields = reader->fields;
         bool data_carries = true;
         bool extended_carries = RfcExtendedOutput::IsAvailable(*desc);
+        bool data_cuts = false;
         auto add = [&](const std::string &name, const RfcType &type) {
             fields.push_back({name, type});
             data_carries &= !type.IsStringType() && type.GetTypeId() != RFCTYPE_BYTE;
+            data_cuts |= RfcExtendedOutput::CutInData(type);
             extended_carries &= RfcExtendedOutput::Carries(type);
         };
         idx_t width = 0;
@@ -196,13 +225,14 @@ namespace duckdb
         data_carries &= width <= RfcReadRowAlignment::MAX_DATA_WIDTH;
         if (!data_carries && !extended_carries) {
             why_not = RfcExtendedOutput::IsAvailable(*desc)
-                          ? "a DECFLOAT or UTCLONG column cannot be read in one call with a STRING or RAW column or "
-                            "with more than 512 characters. Leave out one or the other"
+                          ? "a DECFLOAT or UTCLONG column, or an integer or FLTP column with a conversion exit, cannot "
+                            "be read in one call with a STRING or RAW column or with more than 512 characters. Leave "
+                            "out one or the other"
                           : "with more than 512 characters, a STRING or a RAW column a row can only be read in one call "
                             "after SAP Note 2246160 is applied. Read fewer columns";
             return nullptr;
         }
-        reader->extended = !data_carries;
+        reader->extended = !data_carries || (data_cuts && extended_carries);
 
         RfcWholeRowPager::Limits limits;
         auto fetch_size = bind_data.EffectiveFetchSize();
@@ -214,6 +244,9 @@ namespace duckdb
         // SAP rejects GET_SORTED for a view that has no key besides the client, and for some that
         // have one: then this reader is made again without it (IsSortRefused).
         reader->sorted = reader->key_count > 0 && desc->HasParam("GET_SORTED");
+        for (idx_t k = 0; k < reader->key_count; k++) {
+            limits.can_filter &= RfcExtendedOutput::CanFilter(fields[k].type);
+        }
         RfcWholeRowPager::KeyOf key_of;
         if (reader->sorted) {
             key_of = [self](const std::string &row) { return self->SortKey(row); };
@@ -289,8 +322,9 @@ namespace duckdb
         }
         std::string key;
         for (idx_t k = 0; k < cells.size(); k++) {
-            key += reader.extended ? RfcExtendedOutput::KeyText(types[k], cells[k]) : cells[k];
-            key += RfcExtendedOutput::SEPARATOR;
+            if (!RfcExtendedOutput::AppendKey(key, types[k], cells[k])) {
+                break;
+            }
         }
         return key;
     }
@@ -330,8 +364,9 @@ namespace duckdb
         size_t start = 0;
         for (idx_t k = 0; k < key_count; k++) {
             auto end = std::min(row.find(RfcExtendedOutput::SEPARATOR[0], start), row.size());
-            key += RfcExtendedOutput::SortText(fields[k].type, row.substr(start, end - start));
-            key += RfcExtendedOutput::SEPARATOR;
+            if (!RfcExtendedOutput::AppendSortKey(key, fields[k].type, row.substr(start, end - start))) {
+                break;
+            }
             start = std::min(end + 1, row.size());
         }
         return key;
@@ -346,6 +381,14 @@ namespace duckdb
         std::string filter;
         for (idx_t k = 0; k < key_count; k++) {
             auto literal = RfcExtendedOutput::FilterLiteral(fields[k].type, cells[k]);
+            if (RfcExtendedOutput::IsCutNumber(fields[k].type, cells[k])) {
+                throw InvalidInputException(
+                    "sap_read_table('%s'): a number in the key does not fit into RFC_READ_TABLE's fixed-width "
+                    "output, so its rows cannot be read in pages. Read the table without DECFLOAT and UTCLONG "
+                    "columns and without integer or FLTP columns that have a conversion exit (SAP Note 2246160), "
+                    "or add a FILTER or MAX_ROWS that leaves fewer rows.",
+                    SanitizeForErrorMessage(bind_data.table_name));
+            }
             if (literal.empty()) {
                 throw InvalidInputException(
                     "sap_read_table('%s'): several rows have the same key, and RFC_READ_TABLE cannot filter by its "
@@ -446,6 +489,16 @@ namespace duckdb
         };
         check(RfcGetTable(handle, std2uc(result_name).get(), &table, &error_info), "reading the result");
         check(RfcGetRowCount(table, &row_count, &error_info), "counting the rows");
+        if (extended && row_count == 0) {
+            RFC_TABLE_HANDLE data = nullptr;
+            unsigned int data_rows = 0;
+            check(RfcGetTable(handle, std2uc("DATA").get(), &data, &error_info), "reading the result");
+            check(RfcGetRowCount(data, &data_rows, &error_info), "counting the rows");
+            if (data_rows > 0) {
+                throw InvalidInputException(RfcExtendedOutput::IgnoredSwitchMessage(
+                    bind_data.table_name, bind_data.GetReadTableFunctionName()));
+            }
+        }
         auto line_field = function->GetResultInfo(result_name).GetRfcType()->GetFieldInfos().at(0);
         auto line_type = line_field.GetRfcType();
         auto line_name = line_field.GetName();

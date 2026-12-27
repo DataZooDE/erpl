@@ -1,0 +1,339 @@
+# name: test/sql/sap_read_table_float.test
+# description: FLTP through sap_read_table: all its digits, and the columns that have a
+#              conversion exit.
+#
+#              RFC_READ_TABLE's fixed-width output rounds FLTP to nine digits, so a scan
+#              with such a column reads the second output, ET_DATA. There the server
+#              writes FLTP and integers with the column's conversion exit: 361 with
+#              SDURA arrives as '6:01'. Such a column stays on the fixed-width output;
+#              the other columns of the same scan can still come from the second one,
+#              matched by a key that both outputs spell alike.
+#
+#              ZERPL_FLDUPV ($TMP, scripts/sap/provision.d/26-types-boundary.sh) shows
+#              the seven rows of ZERPL_TYPES_BV under GRP, the first letter of ROW_ID,
+#              so its key repeats ('N': NEG, NONBMP). SEVENTH is 1/7, NEG_FRAC -2/3,
+#              FLIGHT_TIME an INT4 with exit SDURA, DAY_NUMBER an FLTP with exit FLTPD.
+#              ZERPL_EXITSV has a column with a conversion exit for each type, next to
+#              RAW(16); ZERPL_FKEYV is keyed by an FLTP (-20, -3, -0.1, 0, 0.1, 2, 10);
+#              ZERPL_XKEYV is keyed by an INT4 with exit SDURA. I_VARY of ZERPL_EXITSV has a
+#              number of its own in every row. ZERPL_RAWLEN has one row of RAW(127) and
+#              RAW(128), and Z_ERPL_READ_TABLE_NOSWITCH is RFC_READ_TABLE that ignores
+#              USE_ET_DATA_4_RETURN (provision.d/54-read-table-reader.sh).
+# group: [rfc]
+
+require erpl_rfc
+
+require-env ERPL_SAP_ASHOST
+
+require-env ERPL_SAP_SYSNR
+
+require-env ERPL_SAP_USER
+
+require-env ERPL_SAP_PASSWORD
+
+require-env ERPL_SAP_CLIENT
+
+require-env ERPL_SAP_LANG
+
+statement ok
+CREATE SECRET abap_trial (
+    TYPE sap_rfc,
+    ASHOST '${ERPL_SAP_ASHOST}',
+    SYSNR '${ERPL_SAP_SYSNR}',
+    CLIENT '${ERPL_SAP_CLIENT}',
+    USER '${ERPL_SAP_USER}',
+    PASSWD '${ERPL_SAP_PASSWORD}',
+    LANG '${ERPL_SAP_LANG}'
+);
+
+# --- a key that repeats: whole rows, each value from its own row --------------------
+
+query TTTTT
+SELECT GRP, trim(ROW_ID), FL, SEVENTH, NEG_FRAC
+FROM sap_read_table('ZERPL_FLDUPV', COLUMNS = ['GRP','ROW_ID','FL','SEVENTH','NEG_FRAC'], THREADS = 4) ORDER BY 2;
+----
+B	BMP10	0.0	0.14285714285714285	-0.6666666666666666
+J	JPY	0.0	0.14285714285714285	-0.6666666666666666
+M	MAX	1.7976931348623157e+308	0.14285714285714285	-0.6666666666666666
+N	NEG	-1.7976931348623157e+308	0.14285714285714285	-0.6666666666666666
+N	NONBMP	0.0	0.14285714285714285	-0.6666666666666666
+S	SMALL	2.2250738585072014e-308	0.14285714285714285	-0.6666666666666666
+Z	ZERO	0.0	0.14285714285714285	-0.6666666666666666
+
+# the value does not depend on which other columns are selected
+query I
+SELECT count(*) FROM sap_read_table('ZERPL_FLDUPV', COLUMNS = ['SEVENTH'], THREADS = 4) WHERE SEVENTH = 1.0 / 7.0;
+----
+7
+
+# --- filters: FILTER is SAP's, WHERE on a DOUBLE is DuckDB's ------------------------
+
+query TT
+SELECT trim(ROW_ID), FL FROM sap_read_table('ZERPL_TYPES_BV', COLUMNS = ['ROW_ID','FL'], FILTER = 'FL < 0', THREADS = 4);
+----
+NEG	-1.7976931348623157e+308
+
+query T
+SELECT trim(ROW_ID) FROM sap_read_table('ZERPL_TYPES_BV', COLUMNS = ['ROW_ID','FL'], FILTER = 'FL = 0', THREADS = 4) ORDER BY 1;
+----
+BMP10
+JPY
+NONBMP
+ZERO
+
+query TT
+SELECT trim(ROW_ID), FL FROM sap_read_table('ZERPL_TYPES_BV', COLUMNS = ['ROW_ID','FL'], THREADS = 4) WHERE FL < 0;
+----
+NEG	-1.7976931348623157e+308
+
+# --- conversion exits: the stored number, not its display form ----------------------
+
+query TI
+SELECT trim(ROW_ID), FLIGHT_TIME
+FROM sap_read_table('ZERPL_FLDUPV', COLUMNS = ['ROW_ID','FLIGHT_TIME'], THREADS = 4)
+WHERE trim(ROW_ID) IN ('MAX', 'NEG') ORDER BY 1;
+----
+MAX	361
+NEG	361
+
+query TI
+SELECT trim(ROW_ID), DAY_NUMBER::BIGINT
+FROM sap_read_table('ZERPL_FLDUPV', COLUMNS = ['ROW_ID','DAY_NUMBER'], THREADS = 4)
+WHERE trim(ROW_ID) IN ('MAX', 'NEG') ORDER BY 1;
+----
+MAX	20240131
+NEG	20240131
+
+query TTII
+SELECT trim(ROW_ID), FL, FLIGHT_TIME, DAY_NUMBER::BIGINT
+FROM sap_read_table('ZERPL_FLDUPV', COLUMNS = ['ROW_ID','FL','FLIGHT_TIME','DAY_NUMBER'], THREADS = 4, WHOLE_ROWS = true)
+WHERE trim(ROW_ID) = 'MAX';
+----
+MAX	1.79769313e+308	361	20240131
+
+# --- next to a column the second output cannot carry: nine digits -------------------
+# A limitation, asserted so that the documentation stays true. Only selected columns
+# count, so the query has to use the DECFLOAT or UTCLONG column.
+
+query TTT
+SELECT trim(ROW_ID), FL, DF16 IS NULL FROM sap_read_table('ZERPL_TYPES_BV', COLUMNS = ['ROW_ID','FL','DF16'], THREADS = 4)
+WHERE trim(ROW_ID) IN ('MAX', 'NEG') ORDER BY 1;
+----
+MAX	1.79769313e+308	false
+NEG	-1.79769313e+308	false
+
+query TTT
+SELECT trim(ROW_ID), FL, UT IS NULL FROM sap_read_table('ZERPL_TYPES_BV', COLUMNS = ['ROW_ID','FL','UT'], THREADS = 4)
+WHERE trim(ROW_ID) IN ('MAX', 'NEG') ORDER BY 1;
+----
+MAX	1.79769313e+308	false
+NEG	-1.79769313e+308	true
+
+# --- a conversion exit changes integers and FLTP only, on every type ----------------
+# Without RW the scan reads the fixed-width output, with it the second one.
+
+query TITTTTTTRRRTT
+SELECT trim(ROW_ID), I_SDURA, C_ALPHA, C_MATN1, U_CUNIT, L_ISOLA, N_GJAHR, N_PERI6, P_EXCRT, A_WDAF1, Q_ALVQ1::DECIMAL(20,2), D_PDATE, T_TIMLO
+FROM sap_read_table('ZERPL_EXITSV', COLUMNS = ['ROW_ID','I_SDURA','C_ALPHA','C_MATN1','U_CUNIT','L_ISOLA','N_GJAHR','N_PERI6','P_EXCRT','A_WDAF1','Q_ALVQ1','D_PDATE','T_TIMLO'], THREADS = 4)
+WHERE trim(ROW_ID) = 'MAX';
+----
+MAX	361	0000001234	000000000000000123	ST	E	0024	202401	-123.00000	-5.00	-7.00	2024-01-31	13:45:02
+
+query TITTTTTTRRRTTII
+SELECT trim(ROW_ID), I_SDURA, C_ALPHA, C_MATN1, U_CUNIT, L_ISOLA, N_GJAHR, N_PERI6, P_EXCRT, A_WDAF1, Q_ALVQ1::DECIMAL(20,2), D_PDATE, T_TIMLO, octet_length(RW), octet_length(X_OWNER)
+FROM sap_read_table('ZERPL_EXITSV', COLUMNS = ['ROW_ID','I_SDURA','C_ALPHA','C_MATN1','U_CUNIT','L_ISOLA','N_GJAHR','N_PERI6','P_EXCRT','A_WDAF1','Q_ALVQ1','D_PDATE','T_TIMLO','RW','X_OWNER'], THREADS = 4)
+WHERE trim(ROW_ID) = 'MAX';
+----
+MAX	361	0000001234	000000000000000123	ST	E	0024	202401	-123.00000	-5.00	-7.00	2024-01-31	13:45:02	16	16
+
+# whole rows take one output for everything: possible without the INT4 only
+query TTTTT
+SELECT trim(ROW_ID), U_CUNIT, P_EXCRT, D_PDATE, octet_length(RW)
+FROM sap_read_table('ZERPL_EXITSV', COLUMNS = ['ROW_ID','U_CUNIT','P_EXCRT','D_PDATE','RW'], THREADS = 4, WHOLE_ROWS = true)
+WHERE trim(ROW_ID) = 'MAX';
+----
+MAX	ST	-123.00000	2024-01-31	16
+
+statement error
+SELECT I_SDURA, RW FROM sap_read_table('ZERPL_EXITSV', COLUMNS = ['I_SDURA','RW'], THREADS = 4, WHOLE_ROWS = true);
+----
+conversion exit
+
+# --- a key with a conversion exit --------------------------------------------------
+
+query I
+SELECT DISTINCT FLIGHT_TIME FROM sap_read_table('ZERPL_XKEYV', COLUMNS = ['FLIGHT_TIME','ROW_ID'], THREADS = 4);
+----
+361
+
+statement error
+SELECT ROW_ID, RW FROM sap_read_table('ZERPL_XKEYV', COLUMNS = ['ROW_ID','RW'], THREADS = 4);
+----
+key column 'FLIGHT_TIME' has a conversion exit
+
+# one column needs no matching, so it reads
+query III
+SELECT count(*), min(octet_length(RW)), max(octet_length(RW))
+FROM sap_read_table('ZERPL_XKEYV', COLUMNS = ['RW'], THREADS = 4);
+----
+7	16	16
+
+# --- an FLTP key is in the order of its numbers ------------------------------------
+
+query RT
+SELECT NUM, trim(ROW_ID) FROM sap_read_table('ZERPL_FKEYV', COLUMNS = ['NUM','ROW_ID'], THREADS = 4);
+----
+-20.0	NEG
+-3.0	NONBMP
+-0.1	BMP10
+0.0	ZERO
+0.1	SMALL
+2.0	JPY
+10.0	MAX
+
+query RT
+SELECT NUM, trim(ROW_ID) FROM sap_read_table('ZERPL_FKEYV', COLUMNS = ['NUM','ROW_ID'], THREADS = 4, MAX_ROWS = 2);
+----
+-20.0	NEG
+-3.0	NONBMP
+
+query RT
+SELECT NUM, trim(ROW_ID) FROM sap_read_table('ZERPL_FKEYV', COLUMNS = ['NUM','ROW_ID'], THREADS = 4, ROWSKIPS = 4, MAX_ROWS = 2);
+----
+0.1	SMALL
+2.0	JPY
+
+# the same from the second output
+query RTI
+SELECT NUM, trim(ROW_ID), octet_length(RW) FROM sap_read_table('ZERPL_FKEYV', COLUMNS = ['NUM','ROW_ID','RW'], THREADS = 4, MAX_ROWS = 2);
+----
+-20.0	NEG	16
+-3.0	NONBMP	16
+
+# --- the two outputs are matched row by row ----------------------------------------
+# Without RW the number comes from the fixed-width output as the only one read; with it,
+# the other columns come from the second output.
+
+statement ok
+CREATE OR REPLACE TABLE stored AS SELECT trim(ROW_ID) AS id, I_VARY AS v
+FROM sap_read_table('ZERPL_EXITSV', COLUMNS = ['ROW_ID','I_VARY'], THREADS = 2);
+
+query TI
+SELECT id, v FROM stored ORDER BY 1;
+----
+BMP10	100
+JPY	2400
+MAX	1439
+NEG	-61
+NONBMP	-1
+SMALL	1
+ZERO	0
+
+statement ok
+CREATE OR REPLACE TABLE mixed AS SELECT trim(ROW_ID) AS id, I_VARY AS v, octet_length(RW) AS n
+FROM sap_read_table('ZERPL_EXITSV', COLUMNS = ['ROW_ID','I_VARY','RW'], THREADS = 2);
+
+query III
+SELECT (SELECT count(*) FROM (SELECT id, v FROM mixed EXCEPT ALL SELECT id, v FROM stored)),
+       (SELECT count(*) FROM (SELECT id, v FROM stored EXCEPT ALL SELECT id, v FROM mixed)),
+       (SELECT count(*) FROM mixed WHERE n = 16);
+----
+0	0	7
+
+statement ok
+CREATE OR REPLACE TABLE stored AS SELECT trim(ROW_ID) AS id, I_VARY AS v
+FROM sap_read_table('ZERPL_EXITSV', COLUMNS = ['ROW_ID','I_VARY'], THREADS = 2, MAX_ROWS = 3);
+
+statement ok
+CREATE OR REPLACE TABLE mixed AS SELECT trim(ROW_ID) AS id, I_VARY AS v, octet_length(RW) AS n
+FROM sap_read_table('ZERPL_EXITSV', COLUMNS = ['ROW_ID','I_VARY','RW'], THREADS = 2, MAX_ROWS = 3);
+
+query III
+SELECT (SELECT count(*) FROM (SELECT id, v FROM mixed EXCEPT ALL SELECT id, v FROM stored)),
+       (SELECT count(*) FROM (SELECT id, v FROM stored EXCEPT ALL SELECT id, v FROM mixed)),
+       (SELECT count(*) FROM mixed WHERE n = 16);
+----
+0	0	3
+
+statement ok
+CREATE OR REPLACE TABLE stored AS SELECT trim(ROW_ID) AS id, I_VARY AS v
+FROM sap_read_table('ZERPL_EXITSV', COLUMNS = ['ROW_ID','I_VARY'], THREADS = 2, ROWSKIPS = 2, MAX_ROWS = 3);
+
+statement ok
+CREATE OR REPLACE TABLE mixed AS SELECT trim(ROW_ID) AS id, I_VARY AS v, octet_length(RW) AS n
+FROM sap_read_table('ZERPL_EXITSV', COLUMNS = ['ROW_ID','I_VARY','RW'], THREADS = 2, ROWSKIPS = 2, MAX_ROWS = 3);
+
+query III
+SELECT (SELECT count(*) FROM (SELECT id, v FROM mixed EXCEPT ALL SELECT id, v FROM stored)),
+       (SELECT count(*) FROM (SELECT id, v FROM stored EXCEPT ALL SELECT id, v FROM mixed)),
+       (SELECT count(*) FROM mixed WHERE n = 16);
+----
+0	0	3
+
+statement ok
+CREATE OR REPLACE TABLE stored AS SELECT trim(ROW_ID) AS id, I_VARY AS v
+FROM sap_read_table('ZERPL_EXITSV', COLUMNS = ['ROW_ID','I_VARY'], THREADS = 2, PARTITIONS = 3);
+
+statement ok
+CREATE OR REPLACE TABLE mixed AS SELECT trim(ROW_ID) AS id, I_VARY AS v, octet_length(RW) AS n
+FROM sap_read_table('ZERPL_EXITSV', COLUMNS = ['ROW_ID','I_VARY','RW'], THREADS = 2, PARTITIONS = 3);
+
+query III
+SELECT (SELECT count(*) FROM (SELECT id, v FROM mixed EXCEPT ALL SELECT id, v FROM stored)),
+       (SELECT count(*) FROM (SELECT id, v FROM stored EXCEPT ALL SELECT id, v FROM mixed)),
+       (SELECT count(*) FROM mixed WHERE n = 16);
+----
+0	0	7
+
+# --- a key that repeats, next to a converted column --------------------------------
+# The column reads would take FL from the second output with all its digits. Whole rows
+# would have to take one output for all, so there is no going on with them by itself.
+
+statement error
+SELECT GRP, FL, FLIGHT_TIME FROM sap_read_table('ZERPL_FLDUPV', COLUMNS = ['GRP','FL','FLIGHT_TIME'], THREADS = 4);
+----
+several rows have the same key
+
+statement error
+SELECT GRP, FLIGHT_TIME, RW FROM sap_read_table('ZERPL_FLDUPV', COLUMNS = ['GRP','FLIGHT_TIME','RW'], THREADS = 4);
+----
+several rows have the same key
+
+# --- a reader that ignores USE_ET_DATA_4_RETURN ------------------------------------
+
+statement error
+SELECT ROW_ID, RW FROM sap_read_table('ZERPL_EXITSV', COLUMNS = ['ROW_ID','RW'], THREADS = 2,
+    read_table_function = 'Z_ERPL_READ_TABLE_NOSWITCH');
+----
+returned its rows in DATA
+
+statement error
+SELECT ROW_ID, RW FROM sap_read_table('ZERPL_EXITSV', COLUMNS = ['ROW_ID','RW'], THREADS = 2,
+    WHOLE_ROWS = true, read_table_function = 'Z_ERPL_READ_TABLE_NOSWITCH');
+----
+returned its rows in DATA
+
+# no rows at all is an answer, not an ignored switch
+loop whole 0 2
+
+query II
+SELECT count(ROW_ID), count(RW) FROM sap_read_table('ZERPL_EXITSV', COLUMNS = ['ROW_ID','RW'], THREADS = 2,
+    FILTER = 'ROW_ID = ''NONE''', WHOLE_ROWS = ${whole}::BOOLEAN, read_table_function = 'Z_ERPL_READ_TABLE_NOSWITCH');
+----
+0	0
+
+endloop
+
+# --- RAW: 127 bytes are read whole, 128 cannot be -----------------------------------
+# The second output has 255 characters for a RAW field.
+
+query IT
+SELECT octet_length(R127), hex(R127) = repeat('AB', 127)
+FROM sap_read_table('ZERPL_RAWLEN', COLUMNS = ['R127'], THREADS = 1);
+----
+127	true
+
+statement error
+SELECT R128 FROM sap_read_table('ZERPL_RAWLEN', COLUMNS = ['R128'], THREADS = 1);
+----
+127 bytes

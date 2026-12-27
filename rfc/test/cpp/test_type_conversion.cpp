@@ -515,6 +515,7 @@ TEST_CASE("ConvertCsvValue yields the column's declared type for every DDIC type
         {"RAW", 16, 0},   {"RAWSTRING", 0, 0}, {"RSTR", 0, 0},{"STRING", 0, 0},
         {"STRG", 0, 0},   {"SSTR", 256, 0}, {"TIMS", 6, 0},   {"UTCL", 27, 7},
         {"UTCLONG", 27, 7}, {"UTCS", 21, 0},{"UTCM", 19, 0},  {"UNIT", 3, 0},
+        {"DATN", 8, 0},   {"TIMN", 6, 0},
     };
 
     for (auto &c : cases) {
@@ -528,6 +529,22 @@ TEST_CASE("ConvertCsvValue yields the column's declared type for every DDIC type
         REQUIRE_NOTHROW(blank = rfc_type.ConvertCsvValue(Value("   ")));
         REQUIRE((blank.IsNull() || blank.type() == declared));
     }
+}
+
+// The newer dictionary types DATN and TIMN arrive in the same spelling as DATS and TIMS.
+TEST_CASE("DATN and TIMN read as DATS and TIMS do", "[sap_function]") {
+    auto datn = RfcType::FromTypeName("DATN", 8, 0);
+    auto timn = RfcType::FromTypeName("TIMN", 6, 0);
+    REQUIRE(datn.CreateDuckDbType().id() == LogicalTypeId::DATE);
+    REQUIRE(timn.CreateDuckDbType().id() == LogicalTypeId::TIME);
+
+    REQUIRE(datn.ConvertCsvValue(Value("20260225")) == Value::DATE(2026, 2, 25));
+    REQUIRE(timn.ConvertCsvValue(Value("092429")) == Value::TIME(9, 24, 29, 0));
+    REQUIRE(datn.ConvertCsvValue(Value("00000000")).IsNull());
+    REQUIRE(datn.ConvertCsvValue(Value("        ")).IsNull());
+    // An initial time is midnight (issue #255), a blank cell is no value.
+    REQUIRE(timn.ConvertCsvValue(Value("000000")) == Value::TIME(dtime_t(0)));
+    REQUIRE(timn.ConvertCsvValue(Value("      ")).IsNull());
 }
 
 TEST_CASE("ConvertCsvValue parses SAP UTC timestamps rather than casting them",
@@ -846,6 +863,9 @@ TEST_CASE("ConvertCsvValue handles trailing minus on signed numeric types and ke
     auto int4 = RfcType::FromTypeName("INT4", 4, 0);
     REQUIRE(int4.ConvertCsvValue(Value("  42-")) == Value::BIGINT(-42));
     REQUIRE_THROWS(int4.ConvertCsvValue(Value("+42-")));
+    // What SAP writes for a number that does not fit into the fixed-width output.
+    REQUIRE_THROWS_WITH(int4.ConvertCsvValue(Value("*47483648-")),
+                        Catch::Contains("*47483648-") && Catch::Contains("does not fit"));
 
     auto int8 = RfcType::FromTypeName("INT8", 8, 0);
     REQUIRE(int8.ConvertCsvValue(Value(" 9876543210-")) == Value::BIGINT(-9876543210LL));

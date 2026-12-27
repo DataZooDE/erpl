@@ -1099,6 +1099,13 @@ RfcFieldDesc::RfcFieldDesc(const RFC_FIELD_DESC& sap_desc) : _desc_handle(sap_de
                 // text, so decode it back into the bytes it stands for instead of
                 // storing the spelling (issue #109).
                 auto str_value = csv_value.GetValue<std::string>();
+                // CL_RFC_READ_TABLE writes a RAW field into 255 characters of ET_DATA: half
+                // a byte more than 127, and hex2blob would make NULL of it.
+                if (_rfc_type == RFCTYPE_BYTE && GetLength() > 127 && str_value.size() == 255) {
+                    throw InvalidInputException(
+                        "sap_read_table: a RAW column of %u bytes cannot be read, RFC_READ_TABLE returns no more "
+                        "than 127 bytes of it. Leave the column out.", GetLength());
+                }
                 return hex2blob(str_value);
             }
             case RFCTYPE_UTCLONG:
@@ -1145,6 +1152,15 @@ RfcFieldDesc::RfcFieldDesc(const RFC_FIELD_DESC& sap_desc) : _desc_handle(sap_de
                 if (normalized.empty()) {
                     return Value(target);
                 }
+                if (normalized[0] == '*') {
+                    // SAP replaces the front of a number that does not fit its field.
+                    throw InvalidInputException(
+                        "SAP wrote '%s', the number does not fit into RFC_READ_TABLE's fixed-width output. erpl "
+                        "reads it whole where it can use the second output (SAP Note 2246160): not next to a "
+                        "DECFLOAT or UTCLONG column or an integer or FLTP column with a conversion exit, and for "
+                        "a view without a key only in whole rows.",
+                        normalized);
+                }
                 return Value(normalized).DefaultCastAs(target);
             }
             default:
@@ -1190,6 +1206,9 @@ RfcFieldDesc::RfcFieldDesc(const RFC_FIELD_DESC& sap_desc) : _desc_handle(sap_de
             {"CURR",        RFCTYPE_BCD},
             {"CUKY",        RFCTYPE_CHAR},
             {"DATS",        RFCTYPE_DATE},
+            // The newer date and time types; SAP delivers them as DATS / TIMS.
+            {"DATN",        RFCTYPE_DATE},
+            {"TIMN",        RFCTYPE_TIME},
             {"DEC",         RFCTYPE_BCD},
             // DECFLOAT16 / DECFLOAT34 variants (S/4HANA et al.):
             //   D16D / D34D — "DECFLOAT for date"
@@ -2070,7 +2089,12 @@ RfcFieldDesc::RfcFieldDesc(const RFC_FIELD_DESC& sap_desc) : _desc_handle(sap_de
             field_infos = field_type->GetFieldInfos();
         }
 
-        return std::make_pair(ExtractResultNames(field_infos), ExtractResultTypes(field_infos));
+        auto names = ExtractResultNames(field_infos);
+        // The one line type of a table without fields has no name of its own.
+        if (names.size() == 1 && names[0].empty()) {
+            names[0] = tokens.back();
+        }
+        return std::make_pair(names, ExtractResultTypes(field_infos));
     }
 
     std::vector<std::string> RfcResultSet::ExtractResultNames(std::vector<RfcFunctionParameterDesc> &param_infos) 
@@ -2198,16 +2222,25 @@ RfcFieldDesc::RfcFieldDesc(const RFC_FIELD_DESC& sap_desc) : _desc_handle(sap_de
 
     std::vector<Value> RfcResultSet::ConvertValuesFromList(Value &container_value, std::vector<std::string> tokens) 
     {
-        auto token_it = tokens.begin();
-        auto rows = ListValue::GetChildren(container_value);
-        auto row_type = ListType::GetChildType(container_value.type());
+        auto ret = PivotTable(container_value, tokens);
+        _total_rows = ListValue::GetChildren(container_value).size();
+        return ret;
+    }
+
+    std::vector<Value> RfcResultSet::PivotTable(const Value &table, const std::vector<std::string> &tokens)
+    {
+        auto rows = ListValue::GetChildren(table);
+        auto row_type = ListType::GetChildType(table.type());
         if (row_type.id() != LogicalTypeId::STRUCT) {
-            throw std::runtime_error(StringUtil::Format("Field '%s' is not a container type", *token_it));
+            if (!tokens.empty()) {
+                throw std::runtime_error(StringUtil::Format("Field '%s' is not a container type", tokens.front()));
+            }
+            return {Value::LIST(row_type, rows)};
         }
 
         auto column_count = StructType::GetChildCount(row_type);
         vector<vector<Value>> pivot(column_count);
-        for (Value &row : rows) {
+        for (auto &row : rows) {
             auto column_values = StructValue::GetChildren(row);
             for (std::size_t i = 0; i < column_count; i++) {
                 pivot[i].push_back(column_values[i]);
@@ -2217,12 +2250,8 @@ RfcFieldDesc::RfcFieldDesc(const RFC_FIELD_DESC& sap_desc) : _desc_handle(sap_de
         std::vector<Value> ret;
         for (std::size_t i = 0; i < column_count; i++) {
             auto column_type = StructType::GetChildType(row_type, i);
-            auto column_values = pivot[i];
-            auto column_list = Value::LIST(column_type, column_values);
-            ret.push_back(column_list);
+            ret.push_back(Value::LIST(column_type, pivot[i]));
         }
-
-        _total_rows = rows.size();
         return ret;
     }
 

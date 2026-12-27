@@ -1,0 +1,19 @@
+@AbapCatalog.sqlViewName: 'ZERPL_FKEYV'
+@AbapCatalog.compiler.compareFilter: true
+@AccessControl.authorizationCheck: #NOT_REQUIRED
+@EndUserText.label: 'erpl: an FLTP key'
+// Keys whose text does not sort as their number: -20, -3, -0.1, 0, 0.1, 2, 10
+// (sap_read_table_float.test).
+define view ZERPL_FKEY as select from zerpl_types_bv {
+  key case row_id
+        when 'MAX'    then cast(10 as abap.fltp)
+        when 'NEG'    then cast(-20 as abap.fltp)
+        when 'ZERO'   then cast(0 as abap.fltp)
+        when 'SMALL'  then cast(1 as abap.fltp) / cast(10 as abap.fltp)
+        when 'JPY'    then cast(2 as abap.fltp)
+        when 'NONBMP' then cast(-3 as abap.fltp)
+        else               cast(-1 as abap.fltp) / cast(10 as abap.fltp)
+      end as num,
+      row_id,
+      rw
+}

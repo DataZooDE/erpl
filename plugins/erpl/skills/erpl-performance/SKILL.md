@@ -29,14 +29,14 @@ user-invocable: false
 
 | | Named parameter | Session setting | Unit |
 |---|---|---|---|
-| Parallelism | `threads` | `erpl_rfc_max_threads`, `erpl_odp_max_threads` | concurrent SAP calls (`0` = erpl decides) |
+| Parallelism | `threads` | `erpl_rfc_max_threads`, `erpl_odp_max_threads` | concurrent SAP calls (RFC: default 4 per scan, `0` = no limit) |
 | Fetch granule | `fetch_size` | `erpl_rfc_fetch_size`, `erpl_odp_fetch_size` | RFC: concurrent result rows; ODP: package bytes |
 
 ## `sap_read_table`
 
 | Table shape | Use | Why |
 |---|---|---|
-| Wide (many columns) | `threads` (parallel across columns) | One call per projected column |
+| Wide (many columns) | `threads` (parallel across columns, default 4) | One call per projected column, at most `threads` at once |
 | Narrow and long | `partitions => 4..8` | Splits rows into windows read in parallel; unordered |
 | Very wide and memory-bound | lower `erpl_rfc_fetch_size` | Bounds rows × columns held at once |
 
@@ -46,6 +46,9 @@ SELECT CARRID, CONNID FROM sap_read_table('SFLIGHT', partitions => 4);
 SET erpl_rfc_fetch_size = 262144;              -- default 1310720 concurrent rows
 ```
 
+- `sap_read_table` never has more than 4 RFC calls in flight per scan, partitions included, unless `threads` or
+  `erpl_rfc_max_threads` raise it. Raise it only after checking the system's free dialog work processes; `0`
+  (no limit) on a wide table can take all of them and hang SAP.
 - `partitions` pages with 32-bit `ROWSKIPS`: windows beyond row 2,147,483,647 are refused — narrow with
   `WHERE`. Rows can shift between windows if the table is written during the read.
 - `erpl_rfc_persistent_connections` (default on) reuses one connection per column during a scan;

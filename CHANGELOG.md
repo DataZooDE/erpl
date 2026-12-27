@@ -38,6 +38,11 @@ LOAD erpl;
 
 ### Changed
 
+- **[rfc]** **`sap_read_table` has at most 4 RFC calls in flight by default.** It started one per projected column, so
+  a wide table could take every dialog work process of the SAP system and hang it. `erpl_rfc_max_threads` is now 4
+  (was 0, "erpl decides") and also limits the workers of a `partitions` scan, which before ran as many calls as
+  there were partitions. `THREADS` or the setting raise or lower it; `0` removes the limit. Rows are the same;
+  a wide or partitioned read may take longer.
 - **[bics]** **A calculation erpl does not compute is an error.** BW leaves "Calculate Single Values As" and "Calculate
   Results As" of a BEx query to the client. Where erpl does not compute one (for example the normalisation to the
   unrestricted overall result, or any of them with a hierarchy on the rows), the column held the plain value under a name
@@ -46,6 +51,8 @@ LOAD erpl;
 
 ### Fixed
 
+- **[rfc]** **`sap_rfc_invoke` with a path to a table of plain lines no longer crashes.** For example
+  `path => '/NEW_SOURCE'` of `RPY_FUNCTIONMODULE_READ_NEW`. It returns one column named after the parameter.
 - **[trampoline]** **A second process that loads ERPL no longer crashes the first.** Every load wrote the
   bundled SAP libraries over the files on disk, which other processes had mapped; they died with SIGSEGV or
   SIGBUS, often only at exit. A file that is already right is now left alone, any other is replaced atomically.
@@ -65,12 +72,34 @@ LOAD erpl;
   `DATA_BUFFER_EXCEEDED`.
 - **[rfc]** **An empty `STRING` is empty.** It came back as `~`, the separator erpl passes to `RFC_READ_TABLE`.
 - **[bics]** **Values that start or end in a letter above ASCII reach BW whole.** With DuckDB 1.5, a filter or variable
-  value `Malmö` was sent as `Malm`, and `Österreich` as `sterreich`. DuckDB 2.0 was not affected.
+  value `Malmö` was sent as `Malm`, and `città` as `citt`. DuckDB 2.0 was not affected.
+- **[rfc]** **`sap_read_table` reads the smallest integers.** An `INT4` of -1,000,000,000 or below failed with a cast
+  error, as did `INT2` from -10000 and `INT8` from 19 digits down: `RFC_READ_TABLE`'s fixed-width output has no room
+  for all the digits and the sign. Scans with such a column now use the function's second output (SAP Note 2246160).
+  Next to a `DECFLOAT` or `UTCLONG` column, or without the note, these values still fail, now with a message that
+  says so.
+- **[rfc]** **`sap_read_table` returns `FLTP` with all its digits.** `RFC_READ_TABLE`'s fixed-width output rounds it
+  to nine, without an error. Such scans now use the second output. Next to a `DECFLOAT` or `UTCLONG` column, or
+  without the note, nine digits are still what arrives.
+- **[rfc]** **Integer and `FLTP` columns with a conversion exit return the stored number** next to a `STRING` or
+  `RAW` column: 361 minutes came back as 601 (`SDURA`, `6:01`). The second output holds such a number as the exit
+  shows it, so it is now read from the fixed-width output. With two or more columns, where the key cannot match
+  the two outputs (the key has the exit, or a number or `RAW` field), the query fails and names the column. Such
+  a query on a table whose key repeats fails with "several rows have the same key" rather than continue in whole
+  rows, which would round `FLTP` columns.
+- **[rfc]** **A `RAW` column of more than 127 bytes is an error.** It came back as NULL in every row:
+  `RFC_READ_TABLE` returns no more than 255 characters of its hex.
+- **[rfc]** **`FLTP` keys are in numeric order.** They were ordered as text, so `MAX_ROWS` or `ROWSKIPS` could
+  return other rows than SAP's first or next ones, and a full read came back out of order.
+- **[rfc]** **Negative integer and packed (`DEC`) numbers in a key are in numeric order.** `sap_read_table` put a batch into the order of the
+  keys' text, so -1 came before -10: with `MAX_ROWS` or `ROWSKIPS` a table with negative keys could return other
+  rows than SAP's first or next ones.
+- **[rfc]** **`sap_read_table` reads `DATN` and `TIMN` columns**, as `DATE` and `TIME`. They failed with
+  "Unsupported SAP data type".
 - **[rfc]** **`sap_read_table` returns whole GUIDs.** `RFC_READ_TABLE`'s fixed-width output holds only half of a `RAW`
   value, so a `RAW(16)` column came back with 8 of its 16 bytes, and joins on it could match the wrong rows. Reads that
   involve a `RAW` column or key now use the function's second output (SAP Note 2246160), where rows are matched by the
-  whole key. In these reads the smallest `INT2`/`INT4`/`INT8` value no longer fails with `*768-`, and `FLTP` has all its
-  digits. Without the note a `RAW` column is an error that names the note, no longer half a value.
+  whole key. Without the note a `RAW` column is an error that names the note, no longer half a value.
 - **[bics]** **A formula of a BW query that divides by zero is NULL.** It was `0.0`, which BW sends along with the
   mark that there is no value; BW's own front ends show `X`.
 - **[bics]** **A prepared `sap_bics_result` keeps its settings when the session was opened again.** The cell budget and

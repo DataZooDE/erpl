@@ -1,0 +1,216 @@
+# name: test/sql/sap_read_table_date_time_int_limits.test
+# description: The DDIC types DATN and TIMN, and INT4 values that RFC_READ_TABLE's
+#              fixed-width output cannot hold, through sap_read_table.
+#
+#              ZERPL_TYPES_DN ($TMP) comes from scripts/sap/provision.d/
+#              28-types-date-int.sh: N INT4 (key), R CHAR(8), DN DATN, TN TIMN,
+#              UT UTCLONG, seven rows:
+#                MIN     -2147483648   2024-01-31  23:59:59
+#                TWIN    -1147483648   2024-02-01  00:00:01  (MIN's last eight digits)
+#                M1E9    -1000000000   2000-01-01  12:00:00  (first value that did not fit)
+#                FITS     -999999999   1999-12-31  01:00:00
+#                INIT              0   every other column initial
+#                DBNULL            1   DN, TN, UT are NULL in the database
+#                MAX      2147483647   9999-12-31  23:59:59
+#
+#              Measured on A4H: RFC_READ_TABLE hands out 00000000 / 000000 both for an
+#              initial and for a database NULL DATN / TIMN. As with DATS and TIMS, the
+#              date is NULL and the time is 00:00:00.
+# group: [rfc]
+
+require erpl_rfc
+
+require-env ERPL_SAP_ASHOST
+
+require-env ERPL_SAP_SYSNR
+
+require-env ERPL_SAP_USER
+
+require-env ERPL_SAP_PASSWORD
+
+require-env ERPL_SAP_CLIENT
+
+require-env ERPL_SAP_LANG
+
+statement ok
+CREATE SECRET abap_trial (
+    TYPE sap_rfc,
+    ASHOST '${ERPL_SAP_ASHOST}',
+    SYSNR '${ERPL_SAP_SYSNR}',
+    CLIENT '${ERPL_SAP_CLIENT}',
+    USER '${ERPL_SAP_USER}',
+    PASSWD '${ERPL_SAP_PASSWORD}',
+    LANG '${ERPL_SAP_LANG}'
+);
+
+# --- declared types ---
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE SELECT N, DN, TN FROM sap_read_table('ZERPL_TYPES_DN'));
+----
+N	BIGINT
+DN	DATE
+TN	TIME
+
+# --- every value ---
+
+query ITTT
+SELECT N, trim(R), DN, TN FROM sap_read_table('ZERPL_TYPES_DN', COLUMNS = ['N','R','DN','TN']) ORDER BY N;
+----
+-2147483648	MIN	2024-01-31	23:59:59
+-1147483648	TWIN	2024-02-01	00:00:01
+-1000000000	M1E9	2000-01-01	12:00:00
+-999999999	FITS	1999-12-31	01:00:00
+0	INIT	NULL	00:00:00
+1	DBNULL	NULL	00:00:00
+2147483647	MAX	9999-12-31	23:59:59
+
+# --- single columns and count ---
+
+query T
+SELECT trim(R) FROM sap_read_table('ZERPL_TYPES_DN', COLUMNS = ['R']) ORDER BY 1;
+----
+DBNULL
+FITS
+INIT
+M1E9
+MAX
+MIN
+TWIN
+
+query I
+SELECT N FROM sap_read_table('ZERPL_TYPES_DN', COLUMNS = ['N']) ORDER BY 1;
+----
+-2147483648
+-1147483648
+-1000000000
+-999999999
+0
+1
+2147483647
+
+query I
+SELECT count(*) FROM sap_read_table('ZERPL_TYPES_DN');
+----
+7
+
+# --- filters ---
+
+query ITTT
+SELECT N, trim(R), DN, TN FROM sap_read_table('ZERPL_TYPES_DN', COLUMNS = ['N','R','DN','TN']) WHERE N = -2147483648 ORDER BY N;
+----
+-2147483648	MIN	2024-01-31	23:59:59
+
+query ITTT
+SELECT N, trim(R), DN, TN FROM sap_read_table('ZERPL_TYPES_DN', COLUMNS = ['N','R','DN','TN']) WHERE N <= -1000000000 ORDER BY N;
+----
+-2147483648	MIN	2024-01-31	23:59:59
+-1147483648	TWIN	2024-02-01	00:00:01
+-1000000000	M1E9	2000-01-01	12:00:00
+
+query ITTT
+SELECT N, trim(R), DN, TN FROM sap_read_table('ZERPL_TYPES_DN', COLUMNS = ['N','R','DN','TN']) WHERE DN = DATE '2024-01-31' ORDER BY N;
+----
+-2147483648	MIN	2024-01-31	23:59:59
+
+query ITTT
+SELECT N, trim(R), DN, TN FROM sap_read_table('ZERPL_TYPES_DN', COLUMNS = ['N','R','DN','TN']) WHERE TN >= TIME '23:00:00' ORDER BY N;
+----
+-2147483648	MIN	2024-01-31	23:59:59
+2147483647	MAX	9999-12-31	23:59:59
+
+query ITTT
+SELECT N, trim(R), DN, TN FROM sap_read_table('ZERPL_TYPES_DN', COLUMNS = ['N','R','DN','TN']) WHERE DN IS NULL ORDER BY N;
+----
+0	INIT	NULL	00:00:00
+1	DBNULL	NULL	00:00:00
+
+# --- partitions and whole rows ---
+
+query ITTT
+SELECT N, trim(R), DN, TN FROM sap_read_table('ZERPL_TYPES_DN', COLUMNS = ['N','R','DN','TN'], PARTITIONS = 3) ORDER BY N;
+----
+-2147483648	MIN	2024-01-31	23:59:59
+-1147483648	TWIN	2024-02-01	00:00:01
+-1000000000	M1E9	2000-01-01	12:00:00
+-999999999	FITS	1999-12-31	01:00:00
+0	INIT	NULL	00:00:00
+1	DBNULL	NULL	00:00:00
+2147483647	MAX	9999-12-31	23:59:59
+
+query ITTT
+SELECT N, trim(R), DN, TN FROM sap_read_table('ZERPL_TYPES_DN', COLUMNS = ['N','R','DN','TN'], WHOLE_ROWS = true) ORDER BY N;
+----
+-2147483648	MIN	2024-01-31	23:59:59
+-1147483648	TWIN	2024-02-01	00:00:01
+-1000000000	M1E9	2000-01-01	12:00:00
+-999999999	FITS	1999-12-31	01:00:00
+0	INIT	NULL	00:00:00
+1	DBNULL	NULL	00:00:00
+2147483647	MAX	9999-12-31	23:59:59
+
+# --- next to a UTCLONG column ---
+# MIN and TWIN look alike in the fixed-width output; each must keep its own timestamp.
+
+query TT
+SELECT trim(R), UT FROM sap_read_table('ZERPL_TYPES_DN', COLUMNS = ['R','UT']) ORDER BY 1;
+----
+DBNULL	NULL
+FITS	1999-12-31 01:00:00
+INIT	NULL
+M1E9	2000-01-01 12:00:00
+MAX	9999-12-31 23:59:59.999999
+MIN	2024-01-31 23:59:59.123456
+TWIN	2024-02-01 00:00:01
+
+# DATN and TIMN from the fixed-width output: UTCLONG keeps the scan off the second one. The key
+# then holds cut numbers, so the column reads give way to whole rows.
+query TTTT
+SELECT trim(R), DN, TN, UT FROM sap_read_table('ZERPL_TYPES_DN', COLUMNS = ['R','DN','TN','UT']) ORDER BY 1;
+----
+DBNULL	NULL	00:00:00	NULL
+FITS	1999-12-31	01:00:00	1999-12-31 01:00:00
+INIT	NULL	00:00:00	NULL
+M1E9	2000-01-01	12:00:00	2000-01-01 12:00:00
+MAX	9999-12-31	23:59:59	9999-12-31 23:59:59.999999
+MIN	2024-01-31	23:59:59	2024-01-31 23:59:59.123456
+TWIN	2024-02-01	00:00:01	2024-02-01 00:00:01
+
+query T
+SELECT trim(R) FROM sap_read_table('ZERPL_TYPES_DN', COLUMNS = ['R','UT'], WHOLE_ROWS = true) ORDER BY 1;
+----
+DBNULL
+FITS
+INIT
+M1E9
+MAX
+MIN
+TWIN
+
+statement error
+SELECT R, UT FROM sap_read_table('ZERPL_TYPES_DN', COLUMNS = ['R','UT'], WHOLE_ROWS = false);
+----
+does not fit
+
+# --- MAX_ROWS and ROWSKIPS count in the order of the negative keys ---
+
+query I
+SELECT N FROM sap_read_table('ZERPL_TYPES_DN', COLUMNS = ['N'], MAX_ROWS = 2) ORDER BY N;
+----
+-2147483648
+-1147483648
+
+query I
+SELECT N FROM sap_read_table('ZERPL_TYPES_DN', COLUMNS = ['N'], ROWSKIPS = 1, MAX_ROWS = 3) ORDER BY N;
+----
+-1147483648
+-1000000000
+-999999999
+
+# The skipped row is in the same batch as the two returned ones: in the order of the keys' text,
+# -999999999 came before -1000000000, and the wrong one of them was skipped.
+query I
+SELECT N FROM sap_read_table('ZERPL_TYPES_DN', COLUMNS = ['N'], ROWSKIPS = 3, MAX_ROWS = 2) ORDER BY N;
+----
+-999999999
+0

@@ -1,0 +1,11 @@
+@AbapCatalog.sqlViewName: 'ZERPL_XKEYV'
+@AbapCatalog.compiler.compareFilter: true
+@AccessControl.authorizationCheck: #NOT_REQUIRED
+@EndUserText.label: 'erpl: a key with a conversion exit'
+// The second output of RFC_READ_TABLE shows this key converted, the first cannot
+// carry RW (sap_read_table_float.test).
+define view ZERPL_XKEY as select from zerpl_types_bv {
+  key cast(cast(361 as abap.int4) as s_fltime) as flight_time,
+  key row_id,
+      rw
+}

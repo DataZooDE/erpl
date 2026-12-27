@@ -40,6 +40,9 @@ namespace duckdb
 				idx_t page_rows = 0;
 				idx_t max_rows = 0;       // 0: no limit
 				idx_t max_call_rows = 0;  // the most rows of one key; 0: no limit
+				// Whether `fetch` can ask for the rows of one key; if not, there are no
+				// pages: the rows are read in a single call, in key order.
+				bool can_filter = true;
 			};
 
 			// Without `key_of` the rows have no key: they are read in a single call.
@@ -54,6 +57,9 @@ namespace duckdb
 
 		private:
 			std::vector<std::string> ReadPage();
+			// The same as ReadAtOnce, behind the rows returned before; for a key that
+			// cannot be filtered.
+			std::vector<std::string> ReadRestAtOnce();
 			// All rows, or all that have the key of `like`; no more than MAX_ROWS still allows.
 			std::vector<std::string> ReadAtOnce(const std::string *like = nullptr);
 			void GoOnAt(idx_t row, const std::string &key);

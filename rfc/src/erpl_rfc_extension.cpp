@@ -167,10 +167,6 @@ namespace duckdb {
         SetRfcPushdownFilters(parameter.GetValue<bool>());
     }
 
-    static void OnRfcMaxThreads(ClientContext &, SetScope, Value &parameter) {
-        SetRfcMaxThreads(parameter.GetValue<unsigned int>());
-    }
-
     static void OnRfcPartitions(ClientContext &, SetScope, Value &parameter) {
         SetRfcPartitions((idx_t)parameter.GetValue<uint64_t>());
     }
@@ -333,14 +329,12 @@ namespace duckdb {
 
         config.AddExtensionOption(
             "erpl_rfc_max_threads",
-            "Default number of concurrent RFC calls a sap_read_table scan may make.  0 "
-            "(the default) lets erpl choose.  Override per query with the threads named "
-            "parameter.  How much parallelism helps depends on the SAP system's own "
-            "capacity -- work processes, application servers and database sessions -- so "
-            "raise it while watching throughput rather than setting it blindly.",
+            "How many RFC calls one sap_read_table scan may have in flight, across its "
+            "columns or partitions.  Each one holds a dialog work process of the SAP "
+            "system.  0 removes the limit: one call per column, or per partition.  "
+            "Override per query with the threads named parameter.",
             LogicalType::UINTEGER,
-            Value::UINTEGER(0),
-            OnRfcMaxThreads);
+            Value::UINTEGER(DEFAULT_RFC_MAX_THREADS));
 
         config.AddExtensionOption(
             "erpl_rfc_partitions",

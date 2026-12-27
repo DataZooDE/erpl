@@ -56,16 +56,22 @@ SELECT current_setting('erpl_rfc_read_table_batch_budget');
 ----
 65536
 
-statement ok
-SET erpl_rfc_max_threads = 4;
-
+# 4 calls in flight unless told otherwise; 0 would remove the limit.
 query I
 SELECT current_setting('erpl_rfc_max_threads');
 ----
 4
 
 statement ok
-SET erpl_rfc_max_threads = 0;
+SET erpl_rfc_max_threads = 3;
+
+query I
+SELECT current_setting('erpl_rfc_max_threads');
+----
+3
+
+statement ok
+RESET erpl_rfc_max_threads;
 
 # ---------------------------------------------------------------------
 # The named parameters are accepted and do not change the result.

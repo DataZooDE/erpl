@@ -123,7 +123,8 @@ whose fields are all key fields, which many of SAP's own are. They are read whol
 - The rows of one key, or of a view that SAP cannot sort, must fit into one call: 1,310,720 rows, or
   `fetch_size` if that is larger. More is an error, not a part of the rows.
 - A row with a `STRING` or `RAW` column or more than 512 characters needs SAP Note 2246160, and
-  cannot include a `DECFLOAT` or `UTCLONG` column. Such a read fails if the key repeats: read
+  cannot include a `DECFLOAT` or `UTCLONG` column, or an integer or `FLTP` column with a conversion
+  exit. Such a read fails if the key repeats: read
   fewer columns, or add a filter that leaves one row per key.
 
 **Binary columns and keys (GUIDs) are read whole.** `RFC_READ_TABLE`'s fixed-width output has only
@@ -135,6 +136,59 @@ On a system without that note, reading a `RAW` column fails with "RFC_READ_TABLE
 returns only the first half of its bytes": apply the note, use another reader function, or leave the
 column out. The other columns of such a table can be read; SAP's sort order then keeps rows with
 equal half keys together, and a key that really repeats is not noticed.
+
+**A `RAW` column of more than 127 bytes cannot be read.** The second output has 255 characters for a
+`RAW` value, which is 127 bytes and a half, and the fixed-width output has half of it. Such a read
+fails with "no more than 127 bytes"; leave the column out.
+
+**Integers and `FLTP` use the second output too.** The fixed-width output rounds `FLTP` to nine
+digits without saying so: 1/7 arrives as 0.1428571429. It also gives `INT2` 5, `INT4` 10 and `INT8`
+19 characters and puts the sign at the end, so a negative number with that many digits does not fit
+(`INT4` from -1,000,000,000 down). A read that involves such a column therefore uses
+`USE_ET_DATA_4_RETURN` as well, which has the whole number, with either decimal sign the SAP user may
+have. A scan that takes the second output for any reason reads all its columns there; a text value
+that holds the control character U+001F then cannot be read next to other columns of a row.
+
+`DECFLOAT` and `UTCLONG` columns cannot be read from the second output. Nor can an integer or `FLTP`
+column whose domain has a conversion exit: the server writes it there as the exit shows it (with
+`SDURA` the number 361 is `6:01`). Other types arrive without their exit (`ALPHA`, `MATN1`, `CUNIT`,
+`ISOLA`, date and time exits). ERPL therefore reads the stored number of such a column from the
+fixed-width output, and the other columns of the query from the second one where they need it. That
+takes a key that both outputs write alike: `CHAR`, `NUMC`, `DATS` and `TIMS` fields only. A query that
+selects one column has nothing to match and always works. With two or more columns, the query fails,
+naming the column, if it also needs the second output for a `STRING` or `RAW` column (or one with more
+than 512 characters together with the key) and
+
+- the column with the exit is a key field (selected or not), or
+- another key field is of a type that the two outputs write differently, or
+- the column with the exit has more than 512 characters together with the key.
+
+The column with the exit itself has the limits of the fixed-width output: nine digits for `FLTP`, and
+no room for the sign of the longest negative integers.
+
+**One case still rounds another `FLTP` column to nine digits.** If the key cannot match the two outputs
+(it has the exit, or a number, `FLTP` or `RAW` field) and the query needs no `STRING`, `RAW` or very wide
+column, all columns come from the fixed-width output, so a plain `FLTP` column next to the column with
+the exit has nine digits there. Select it without that column to get all of them. The same holds for
+every `FLTP` column of a query with such a column under `WHOLE_ROWS = true`, which reads a row in one
+call and so from one output, and for a view that SAP cannot sort, which is always read that way.
+
+Where the columns of a query come from both outputs and the key then repeats, the read does not go on with
+whole rows, which would round: it fails with "several rows have the same key". Add a filter that leaves
+one row per key, read fewer columns, or ask for `WHOLE_ROWS = true` if nine digits will do.
+
+Next to a `DECFLOAT` or `UTCLONG` column, or on a system without SAP Note 2246160:
+
+- `FLTP` values have nine significant digits;
+- a negative integer that does not fit fails with "the number does not fit into RFC_READ_TABLE's
+  fixed-width output".
+
+Only the columns a query uses count: to get all digits, do not select the column that holds the
+others back. The same two limits hold for a view without a key that is read column by column
+(`ROWSKIPS`, or `WHOLE_ROWS = false`), which always uses the fixed-width output. Where an integer
+that does not fit is in the key but not selected, the read goes on with whole rows; with
+`PARTITIONS`, `ROWSKIPS` or `WHOLE_ROWS = false` it fails and says that the key holds a number that
+does not fit.
 
 This applies to readers with `RFC_READ_TABLE`'s fixed-width `DATA` layout: `RFC_READ_TABLE`
 itself and Z wrappers around it. Some reads are not covered and are still put side by side by
@@ -150,7 +204,7 @@ A row-count mismatch between the column reads still fails the query in these cas
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `table_name` | VARCHAR | *required* | SAP table or CDS view name |
-| `THREADS` | UINTEGER | 0 | Number of parallel read threads |
+| `THREADS` | UINTEGER | `erpl_rfc_max_threads` (4) | RFC calls in flight at once, across columns or partitions; `0` for no limit |
 | `COLUMNS` | LIST(VARCHAR) | all | Columns to retrieve |
 | `FILTER` | VARCHAR | — | SAP WHERE clause filter |
 | `fetch_size` | UINTEGER | `erpl_rfc_fetch_size` | Concurrent result rows per round-trip; transport only, never changes the rows returned |
@@ -464,7 +518,7 @@ Search for SAP tables and views from the data dictionary (`DD02V`). No positiona
 |-----------|------|---------|-------------|
 | `TABLENAME` | VARCHAR | `'%'` | Table name pattern (supports `*` and `%` wildcards) |
 | `TEXT` | VARCHAR | `'%'` | Description text pattern |
-| `THREADS` | UINTEGER | 0 | Parallel read threads |
+| `THREADS` | UINTEGER | `erpl_rfc_max_threads` (4) | RFC calls in flight at once; `0` for no limit |
 | `SECRET` | VARCHAR | — | Named secret to use |
 | `READ_TABLE_FUNCTION` | VARCHAR | — | Custom RFC function module to read `DD02V` |
 | `READ_TABLE_DELIMITER` | VARCHAR | — | Single printable non-whitespace ASCII character delimiter for custom reader function |
@@ -2534,8 +2588,8 @@ shown in parentheses is the internal RFC-SDK type the ERPL scanners use.
 | XMLDATA | RFCTYPE_XMLDATA | VARCHAR | XML payload (text) |
 | RAW / LRAW | RFCTYPE_BYTE | BLOB | Fixed-length raw bytes (incl. RAW(16) UUIDs). See note below |
 | RAWSTRING / RSTR | RFCTYPE_XSTRING | BLOB | Variable-length raw bytes. See note below |
-| DATS | RFCTYPE_DATE | DATE | Format YYYYMMDD |
-| TIMS | RFCTYPE_TIME | TIME | Format HHMMSS |
+| DATS / DATN | RFCTYPE_DATE | DATE | Format YYYYMMDD; the initial value is NULL |
+| TIMS / TIMN | RFCTYPE_TIME | TIME | Format HHMMSS; 000000 is 00:00:00 |
 | UTCLONG / UTCL | RFCTYPE_UTCLONG | TIMESTAMP | UTC timestamp, microsecond precision |
 | UTCS | RFCTYPE_UTCSECOND | TIMESTAMP | UTC timestamp, second precision |
 | UTCM | RFCTYPE_UTCMINUTE | TIMESTAMP | UTC timestamp, minute precision |
@@ -2558,7 +2612,8 @@ Notes:
   data, so it spells `RAW` / `LRAW` / `RAWSTRING` / `RSTR` columns out as hex text.
   Its `DATA` line has room for only half of a `RAW` value, so ERPL reads these
   columns from `ET_DATA`, which has all of it. ERPL decodes that back into the bytes it stands
-  for, so the BLOB holds the payload and `octet_length()` is the true byte count.
+  for, so the BLOB holds the payload and `octet_length()` is the true byte count. `ET_DATA` cuts a
+  `RAW` value of more than 127 bytes, so reading one is an error.
   An empty raw column arrives as the field delimiter and is reported as `NULL`.
   Before v2026.08.18 the hex text was stored verbatim, which doubled
   `octet_length()` and required a manual `unhex()`
@@ -2585,7 +2640,7 @@ Notes:
 | `erpl_rfc_max_persistent_connections` | UINTEGER | 16 | Upper bound on RFC connections a scan caches concurrently (issue #67); columns past the cap use per-batch open/close |
 | `erpl_rfc_read_table_batch_budget` | UINTEGER | 1310720 | Target max concurrent result rows (projected columns × per-column batch) for `sap_read_table`; bounds peak memory on wide tables (issue #69). Lower = less memory but more RFC round-trips; `0` disables the cap |
 | `erpl_rfc_fetch_size` | UINTEGER | 1310720 | How much `sap_read_table` asks SAP for per round-trip, as concurrent result rows. Alias of `erpl_rfc_read_table_batch_budget`. See [Tuning large reads](#tuning-large-reads) |
-| `erpl_rfc_max_threads` | UINTEGER | 0 | Default for the `threads` named parameter; `0` lets erpl choose |
+| `erpl_rfc_max_threads` | UINTEGER | 4 | RFC calls one `sap_read_table` scan may have in flight, across its columns or partitions; `0` removes the limit. Default for the `threads` named parameter. See [Tuning large reads](#tuning-large-reads) |
 | `erpl_rfc_partitions` | UBIGINT | 0 | Split a `sap_read_table` scan into this many row ranges read in parallel. `0` reads in one pass, parallelising across columns instead. See [Narrow tables](#narrow-tables-use-partitions-not-threads) |
 | `erpl_rfc_partition_window_rows` | UBIGINT | 0 | Rows a partition worker claims at a time; `0` uses one RFC batch per window |
 | `erpl_rfc_pushdown_filters` | BOOLEAN | `true` | Translate SQL `WHERE` predicates into `RFC_READ_TABLE`'s `OPTIONS` table so SAP filters the rows instead of sending them all. Turning it off never changes which rows come back, only how many cross the wire. See [Filter Pushdown](#filter-pushdown) |
@@ -2765,7 +2820,7 @@ one extension applies to the others:
 
 | | Named parameter | Session setting | Meaning |
 |---|---|---|---|
-| Parallelism | `threads` | `erpl_<ext>_max_threads` | How many SAP calls run at once. `0` = let erpl decide |
+| Parallelism | `threads` | `erpl_<ext>_max_threads` | How many SAP calls run at once. Default for `erpl_rfc`: 4 |
 | Fetch granule | `fetch_size` | `erpl_<ext>_fetch_size` | How much is asked for per round-trip, in the protocol's own unit |
 
 ```sql
@@ -2780,6 +2835,15 @@ SET erpl_rfc_max_threads = 8;
 The unit of `fetch_size` follows the protocol: for `sap_read_table` it is
 **concurrent result rows** (projected columns x per-column batch), which is what
 bounds the SAP SDK's own buffer on wide tables.
+
+**`sap_read_table` has at most 4 RFC calls in flight** unless `threads` or
+`erpl_rfc_max_threads` say otherwise (the query wins; both can raise or lower it). Each call holds a
+dialog work process of the SAP system while it runs, and reading every column of a wide table at
+once takes all of them: a 31-column table has hung a system with 24. `0` removes the limit, one
+call per column or per partition; use it only where you know the system has that many work
+processes to spare. The limit is per scan: a query that joins two tables reads with up to 4 calls
+for each. DuckDB's own `threads` setting caps it too. Inside an explicit transaction the calls are
+serial.
 
 **Both are transport settings only.** Every value returns exactly the same rows;
 they trade memory against round-trips, nothing else. Lower `fetch_size` to cap
@@ -2797,11 +2861,12 @@ names for one knob, not two knobs.
 #### Narrow tables: use `partitions`, not `threads`
 
 `threads` parallelises across **columns** — one concurrent `RFC_READ_TABLE` call per
-projected column. That suits a wide extract and does nothing for a narrow one: a
+projected column, at most 4 at a time by default. That suits a wide extract and does nothing for a narrow one: a
 single-column scan issues one call, and `threads` has nothing to spread.
 
 `partitions` splits the **rows** instead. Each worker claims a window of the table and
-reads it with `ROWSKIPS`/`ROWCOUNT`:
+reads it with `ROWSKIPS`/`ROWCOUNT`. A worker has one call in flight, so the limit above holds for
+the workers too: `partitions = 8` runs 4 at a time unless `threads` is raised.
 
 ```sql
 SELECT * FROM sap_read_table('DD02L', partitions = 8);
@@ -2810,7 +2875,8 @@ SELECT * FROM sap_read_table('DD02L', partitions = 8);
 SET erpl_rfc_partitions = 8;
 ```
 
-**What to expect.** Measured on a 164,664-row single-column extract, release build:
+**What to expect.** Measured on a 164,664-row single-column extract, release build, with `threads` at
+least as high as `partitions`:
 
 | `partitions` | 1 | 2 | 4 | 8 | 16 |
 |---|---|---|---|---|---|

@@ -33,9 +33,6 @@ static unique_ptr<FunctionData> RfcShowTablesBind(ClientContext &context,
     auto &named_params = input.named_parameters;
     auto table_search_str = GetEscapedSearchPattern("TABLENAME", input);
     auto text_search_str = GetEscapedSearchPattern("TEXT", input);
-    auto max_read_threads = named_params.find("THREADS") != named_params.end()
-                                ? named_params["THREADS"].GetValue<unsigned int>()
-                                : 0;
 
     auto where_clause = StringUtil::Format(
         "DDLANGUAGE = 'E' AND "
@@ -58,9 +55,12 @@ static unique_ptr<FunctionData> RfcShowTablesBind(ClientContext &context,
     auto rtf_opts = ResolveReadTableFunctionOptions(context, &named_params, secret_name, attach_fn, attach_del);
 
     auto fields =  std::vector<std::string>({ "TABNAME", "DDTEXT", "TABCLASS" });
-    auto result = make_uniq<RfcReadTableBindData>("DD02V", max_read_threads, 0,
+    auto result = make_uniq<RfcReadTableBindData>("DD02V", /*max_read_threads=*/0, 0,
                                                   rtf_opts,
                                                   &DefaultRfcConnectionFactory, context);
+    if (named_params.find("THREADS") != named_params.end()) {
+        result->SetThreads(named_params["THREADS"].GetValue<unsigned int>());
+    }
     if (!secret_name.empty()) {
         result->SetSecretName(secret_name);
     }

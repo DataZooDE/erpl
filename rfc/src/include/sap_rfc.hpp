@@ -52,8 +52,10 @@ namespace duckdb
 	void SetRfcPushdownFilters(bool enabled);
 	bool GetRfcPushdownFilters();
 
-	void SetRfcMaxThreads(unsigned int n);
-	unsigned int GetRfcMaxThreads();
+	// How many RFC calls one scan has in flight unless THREADS or erpl_rfc_max_threads say
+	// otherwise. Every call holds a dialog work process of the SAP system while it runs:
+	// one call per column of a wide table took all of them and hung the system.
+	inline constexpr unsigned int DEFAULT_RFC_MAX_THREADS = 4;
 
 	void SetRfcPartitions(idx_t n);
 	idx_t GetRfcPartitions();
@@ -252,7 +254,11 @@ namespace duckdb
 	// as a key it no longer tells rows apart. ET_DATA carries every byte. Its rows are
 	// joined by a separator instead of padded, and numbers follow the SAP user's
 	// notation (3132 is '3.132'), so it is used only where DATA cannot carry the row:
-	// RAW and STRING fields, and rows of more than 512 characters.
+	// RAW and STRING fields, signed integers, FLTP, and rows of more than 512 characters.
+	//
+	// Signed integers: DATA gives INT2 5, INT4 10 and INT8 19 characters and puts the sign
+	// at the END, so a negative number with all its digits arrives as '*47483648-'.
+	// FLTP: DATA rounds a double to nine digits, without any sign of it.
 	struct RfcExtendedOutput {
 		// Joins the fields of a row. A control character, because CHAR data can hold any
 		// printable one; ReadTable's configured delimiter is for the reader's DATA.
@@ -261,15 +267,37 @@ namespace duckdb
 		// TBLOUTxxxx have none and are read as before.
 		static bool IsAvailable(const ReadTableFunctionDescriptor &desc);
 		// Whether a cell of this type can be read back from ET_DATA whatever notation the
-		// SAP user has. Not DECFLOAT ('1.234' is 1234 or 1.234) nor UTCLONG (date format).
+		// SAP user has. Not DECFLOAT ('1.234' is 1234 or 1.234) nor UTCLONG (date format),
+		// nor an integer or FLTP with a conversion exit: the server writes those with the
+		// exit (SDURA turns 361 into '6:01'). FLTP's decimal sign is the user's, with one
+		// digit before it.
 		static bool Carries(const RfcType &type);
+		// An integer or FLTP with a conversion exit: ET_DATA has what the exit makes of
+		// it, DATA what is stored. No other type is affected.
+		static bool ShowsConverted(const RfcType &type);
+		// Whether a key field of this type has the same text in DATA and in ET_DATA, so
+		// rows of the two can be matched.
+		static bool SpellsKeyAsData(const RfcType &type);
+		// Whether DATA can hand out a wrong or unreadable value for this type, so that a
+		// scan with such a column takes ET_DATA where it can.
+		static bool CutInData(const RfcType &type);
 		// The cell as DATA would spell it, for ConvertCsvValue.
 		static std::string CellText(const RfcType &type, const std::string &cell);
 		// The cell as part of a row's key: numbers in numeric order.
 		static std::string KeyText(const RfcType &type, const std::string &cell);
+		// Appends the cell's part to a row's key. False for a number DATA cut: rows then
+		// keep SAP's order, so no further part may be appended.
+		static bool AppendKey(std::string &key, const RfcType &type, const std::string &cell);
+		// The same for SortText, the order of whole rows.
+		static bool AppendSortKey(std::string &key, const RfcType &type, const std::string &cell);
+		// Whether DATA cut this number ('*47483648-'), or the cell is the key part that
+		// KeyText makes of one.
+		static bool IsCutNumber(const RfcType &type, const std::string &cell);
 		// The cell so that text order is the order SAP sorts by, negative numbers included,
 		// and so that DATA's and ET_DATA's spelling of a value are the same.
 		static std::string SortText(const RfcType &type, const std::string &cell);
+		// Whether FilterLiteral writes values of this type at all: not FLTP, for one.
+		static bool CanFilter(const RfcType &type);
 		// The cell as an ABAP literal for OPTIONS; empty when no filter can name it.
 		static std::string FilterLiteral(const RfcType &type, const std::string &cell);
 		// Splits a row into exactly `field_count` cells; false when it has more or fewer.
@@ -278,6 +306,8 @@ namespace duckdb
 		                  bool first_takes_rest = false);
 		// The error when it cannot be split.
 		static std::string SeparatorMessage(const std::string &table_name);
+		// The error for a reader that returns no ET_DATA although rows are in DATA.
+		static std::string IgnoredSwitchMessage(const std::string &table_name, const std::string &function_name);
 	};
 
 	// `extended`: this scan reads every column through RfcExtendedOutput.
@@ -328,8 +358,12 @@ namespace duckdb
 			// The key fields' summed width plus one delimiter each.
 			unsigned int GetAlignKeyWidth() const { return align_key_width; }
 			unsigned int GetColumnWidth(unsigned int column_idx) const { return column_widths[column_idx]; }
-			// Whether this execution reads all its columns through RfcExtendedOutput.
+			// Whether this execution reads its rows through RfcExtendedOutput.
 			bool ReadsExtended() const { return extended_rows; }
+			// Whether some columns come from DATA and others from RfcExtendedOutput.
+			bool ReadsMixed() const { return !data_columns.empty(); }
+			// The same for one column: one that ET_DATA would show converted stays on DATA.
+			bool ReadsExtended(idx_t column_idx) const { return extended_rows && !data_columns.count(column_idx); }
 			// Fails the scan if the active, key-aligned machines' last chunks do not
 			// carry the same keys in the same order.
 			void VerifyRowAlignment(std::vector<RfcReadColumnStateMachine> &machines);
@@ -375,7 +409,10 @@ namespace duckdb
 			std::string table_name;
 			std::vector<std::string> options;
 			unsigned int limit = 0;
-			unsigned int max_threads = 0;
+			// The query's THREADS; 0 for no limit. Unset: erpl_rfc_max_threads.
+			void SetThreads(unsigned int n) { threads = n; }
+			// How many of `wanted` RFC calls this scan may have in flight at once.
+			idx_t ConcurrentCalls(ClientContext &context, idx_t wanted) const;
 
 			void SetSecretName(const std::string &name) { secret_name = name; }
 			const std::string &GetSecretName() const { return secret_name; }
@@ -426,6 +463,8 @@ namespace duckdb
 			bool align_rows = false;
 			// Per execution: the aligned rows need RfcExtendedOutput.
 			bool extended_rows = false;
+			// Per execution: the columns read from DATA next to ones from RfcExtendedOutput.
+			std::set<idx_t> data_columns;
 			// Columns whose DDIC type is CLNT.  RFC_READ_TABLE's OPTIONS parser rejects
 			// any clause naming the client field, so these are never pushed.
 			std::set<std::string> client_columns;
@@ -539,6 +578,7 @@ namespace duckdb
 		private:
 			unsigned int rowskips = 0;
 			std::optional<bool> whole_rows;
+			std::optional<unsigned int> threads;
     };
 
 	enum class ReadTableStates {
