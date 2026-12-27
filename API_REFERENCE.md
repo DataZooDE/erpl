@@ -123,7 +123,8 @@ whose fields are all key fields, which many of SAP's own are. They are read whol
 - The rows of one key, or of a view that SAP cannot sort, must fit into one call: 1,310,720 rows, or
   `fetch_size` if that is larger. More is an error, not a part of the rows.
 - A row with a `STRING` or `RAW` column or more than 512 characters needs SAP Note 2246160, and
-  cannot include a `DECFLOAT` or `UTCLONG` column. Such a read fails if the key repeats: read
+  cannot include a `DECFLOAT` or `UTCLONG` column, or an integer or `FLTP` column with a conversion
+  exit. Such a read fails if the key repeats: read
   fewer columns, or add a filter that leaves one row per key.
 
 **Binary columns and keys (GUIDs) are read whole.** `RFC_READ_TABLE`'s fixed-width output has only
@@ -136,20 +137,29 @@ returns only the first half of its bytes": apply the note, use another reader fu
 column out. The other columns of such a table can be read; SAP's sort order then keeps rows with
 equal half keys together, and a key that really repeats is not noticed.
 
-**Integers use the second output too.** The fixed-width output gives `INT2` 5, `INT4` 10 and `INT8`
+**Integers and `FLTP` use the second output too.** The fixed-width output rounds `FLTP` to nine
+digits without saying so: 1/7 arrives as 0.1428571429. It also gives `INT2` 5, `INT4` 10 and `INT8`
 19 characters and puts the sign at the end, so a negative number with that many digits does not fit
 (`INT4` from -1,000,000,000 down). A read that involves such a column therefore uses
-`USE_ET_DATA_4_RETURN` as well, which has the whole number. That output cannot carry `DECFLOAT` or
-`UTCLONG`: next to such a column, or on a system without the note, these numbers fail with "the
-number does not fit into RFC_READ_TABLE's fixed-width output". Read the integer without that column.
-The same holds for a view without a key that is read column by column (`ROWSKIPS`, or
-`WHOLE_ROWS = false`), which always uses the fixed-width output. Where such a number is in the key
-but not selected, the read goes on with whole rows; with `PARTITIONS`, `ROWSKIPS` or
-`WHOLE_ROWS = false` it fails and says that the key holds a number that does not fit.
+`USE_ET_DATA_4_RETURN` as well, which has the whole number, with either decimal sign the SAP user may
+have. A scan that takes the second output for any reason reads all its columns there; a text value
+that holds the control character U+001F then cannot be read next to other columns of a row.
 
-A scan that takes the second output because of an integer reads its other columns there too: `FLTP`
-values then have all their digits, and a text value that holds the control character U+001F cannot
-be read next to other columns of a row.
+Three kinds of column cannot be read from the second output: `DECFLOAT`, `UTCLONG`, and an integer
+or `FLTP` column whose domain has a conversion exit. The server writes the last as the exit shows
+it (with `SDURA` the number 361 is `6:01`), so ERPL reads the stored number from the fixed-width
+output. When a read involves one of these three, or the system lacks SAP Note 2246160:
+
+- `FLTP` values have nine significant digits;
+- a negative integer that does not fit fails with "the number does not fit into RFC_READ_TABLE's
+  fixed-width output".
+
+Only the columns a query uses count: to get all digits, do not select the column that holds the
+others back. The same two limits hold for a view without a key that is read column by column
+(`ROWSKIPS`, or `WHOLE_ROWS = false`), which always uses the fixed-width output. Where an integer
+that does not fit is in the key but not selected, the read goes on with whole rows; with
+`PARTITIONS`, `ROWSKIPS` or `WHOLE_ROWS = false` it fails and says that the key holds a number that
+does not fit.
 
 This applies to readers with `RFC_READ_TABLE`'s fixed-width `DATA` layout: `RFC_READ_TABLE`
 itself and Z wrappers around it. Some reads are not covered and are still put side by side by
@@ -158,7 +168,7 @@ position, as before:
   are not padded to fixed offsets, and they have no `GET_SORTED`;
 - reads that include a `STRING`, `XSTRING` or `RAW` column, or one that together with the key has
   more than 512 characters, on a system without SAP Note 2246160 or next to a `DECFLOAT` or
-  `UTCLONG` column.
+  `UTCLONG` column or an integer or `FLTP` column with a conversion exit.
 
 A row-count mismatch between the column reads still fails the query in these cases too.
 

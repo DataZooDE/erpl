@@ -15,11 +15,11 @@
 #
 #              DECFLOAT is DOUBLE and an initial TIMS is 00:00:00 (decided with #255).
 #
-#              Not asserted on the read path: what RFC_READ_TABLE itself renders lossily
-#              into its fixed-width DATA text (FLTP is cut to nine digits, DECFLOAT
-#              rounded); the invoke path carries them exactly and is asserted in full.
-#              The integer minima do not fit DATA either (the sign goes at the end,
-#              '*768-'), so a scan with a signed integer reads RFC_READ_TABLE's second
+#              Not asserted on the read path: DECFLOAT, which RFC_READ_TABLE renders
+#              rounded; the invoke path carries it exactly and is asserted in full.
+#              FLTP is rounded to nine digits in its fixed-width DATA text, and the integer
+#              minima do not fit it (the sign goes at the end,
+#              '*768-'), so a scan with a signed integer or FLTP reads RFC_READ_TABLE's second
 #              output, ET_DATA, which has the whole number. ET_DATA cannot carry
 #              DECFLOAT or UTCLONG: an integer next to one of those still fails loudly.
 #              Reads with a RAW column use ET_DATA too, see
@@ -296,6 +296,27 @@ MAX	32767	2147483647	9223372036854775807
 NEG	-32768	-2147483648	-9223372036854775808
 SMALL	1	1	1
 ZERO	0	0	0
+
+# --- sap_read_table: FLTP with all its digits ---------------------------------------
+# DATA rounds to nine digits, silently: MAX would read as 1.79769313e+308.
+
+query TT
+SELECT trim(ROW_ID), FL FROM sap_read_table('ZERPL_TYPES_BV', COLUMNS = ['ROW_ID','FL'])
+WHERE trim(ROW_ID) IN ('MAX', 'NEG', 'ZERO', 'SMALL') ORDER BY 1;
+----
+MAX	1.7976931348623157e+308
+NEG	-1.7976931348623157e+308
+SMALL	2.2250738585072014e-308
+ZERO	0.0
+
+query TT
+SELECT trim(ROW_ID), FL FROM sap_read_table('ZERPL_TYPES_BV', COLUMNS = ['ROW_ID','FL'], WHOLE_ROWS = true)
+WHERE trim(ROW_ID) IN ('MAX', 'NEG', 'ZERO', 'SMALL') ORDER BY 1;
+----
+MAX	1.7976931348623157e+308
+NEG	-1.7976931348623157e+308
+SMALL	2.2250738585072014e-308
+ZERO	0.0
 
 # --- sap_read_table: what RFC_READ_TABLE cannot carry fails loudly ------------------
 # With a UTCLONG column the scan stays on DATA, where the server renders INT2's minimum

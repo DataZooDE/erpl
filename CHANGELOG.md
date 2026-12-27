@@ -71,6 +71,12 @@ LOAD erpl;
   for all the digits and the sign. Scans with such a column now use the function's second output (SAP Note 2246160).
   Next to a `DECFLOAT` or `UTCLONG` column, or without the note, these values still fail, now with a message that
   says so.
+- **[rfc]** **`sap_read_table` returns `FLTP` with all its digits.** `RFC_READ_TABLE`'s fixed-width output rounds it
+  to nine, without an error. Such scans now use the second output. Next to a `DECFLOAT` or `UTCLONG` column, or
+  without the note, nine digits are still what arrives.
+- **[rfc]** Integer and `FLTP` columns with a conversion exit (`SPFLI-FLTIME`, `SDURA`) are read from the
+  fixed-width output, which holds the stored number; the second output holds it as the exit shows it. They have the
+  same limits as `DECFLOAT` above.
 - **[rfc]** **Negative integer and packed (`DEC`) numbers in a key are in numeric order.** `sap_read_table` put a batch into the order of the
   keys' text, so -1 came before -10: with `MAX_ROWS` or `ROWSKIPS` a table with negative keys could return other
   rows than SAP's first or next ones.
@@ -79,8 +85,7 @@ LOAD erpl;
 - **[rfc]** **`sap_read_table` returns whole GUIDs.** `RFC_READ_TABLE`'s fixed-width output holds only half of a `RAW`
   value, so a `RAW(16)` column came back with 8 of its 16 bytes, and joins on it could match the wrong rows. Reads that
   involve a `RAW` column or key now use the function's second output (SAP Note 2246160), where rows are matched by the
-  whole key. In these reads the smallest `INT2`/`INT4`/`INT8` value no longer fails with `*768-`, and `FLTP` has all its
-  digits. Without the note a `RAW` column is an error that names the note, no longer half a value.
+  whole key. Without the note a `RAW` column is an error that names the note, no longer half a value.
 - **[bics]** **A formula of a BW query that divides by zero is NULL.** It was `0.0`, which BW sends along with the
   mark that there is no value; BW's own front ends show `X`.
 - **[bics]** **A prepared `sap_bics_result` keeps its settings when the session was opened again.** The cell budget and

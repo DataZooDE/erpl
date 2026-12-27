@@ -46,8 +46,10 @@ tracking; for recurring incremental loads see `erpl-choose-interface`.
    ("SAP cannot sort this view by its key") are read in one call as well, up to 1,310,720 rows; use a `FILTER` for more.
 
 10. **"The number does not fit into RFC_READ_TABLE's fixed-width output"** is a negative integer with all its
-    digits on the old output. Leave out `DECFLOAT` / `UTCLONG` columns (the second output, SAP Note 2246160, has
-    the whole number).
+    digits on the old output. Leave `DECFLOAT`, `UTCLONG` and integer/`FLTP` columns with a conversion exit out of
+    the query (the second output, SAP Note 2246160, has the whole number).
+11. **`FLTP` with only nine digits** comes from the same old output: the query also uses one of the columns named
+    above, or the system lacks the note. Select the `FLTP` column without it.
 
 ## `sap_read_table(table_name [, …])`
 

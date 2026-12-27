@@ -757,6 +757,7 @@ namespace duckdb
             case RFCTYPE_INT2:
             case RFCTYPE_INT:
             case RFCTYPE_INT8:
+            case RFCTYPE_FLOAT:
                 return true;
             default:
                 return false;
@@ -772,14 +773,16 @@ namespace duckdb
             case RFCTYPE_TIME:
             case RFCTYPE_BCD:
             case RFCTYPE_BYTE:
+            case RFCTYPE_STRING:
+            case RFCTYPE_XSTRING:
+                return true;
             case RFCTYPE_INT:
             case RFCTYPE_INT1:
             case RFCTYPE_INT2:
             case RFCTYPE_INT8:
             case RFCTYPE_FLOAT:
-            case RFCTYPE_STRING:
-            case RFCTYPE_XSTRING:
-                return true;
+                // ET_DATA has these as WRITE shows them, DATA as they are stored.
+                return !type.HasConversionExit();
             default:
                 return false;
         }
@@ -1332,8 +1335,8 @@ namespace duckdb
         // 'SAPDEMO_...'), so FIELDS' offsets do not locate anything; ET_DATA rows are not
         // cut at offsets either.
         //
-        // What DATA cannot carry -- RAW and STRING, a signed integer's extreme values, or a
-        // column that with the key has more than 512 characters -- needs RfcExtendedOutput. It spells keys differently from
+        // What DATA cannot carry -- RAW and STRING, a signed integer's extreme values, FLTP's
+        // digits, or a column that with the key has more than 512 characters -- needs RfcExtendedOutput. It spells keys differently from
         // DATA, so every column of the scan goes through it. If a column's type cannot, the
         // scan is not aligned; with only the key RAW or an integer, DATA and the cut key it is.
         // A cut integer then fails loudly when it is converted; in the key it makes rows look
@@ -1998,7 +2001,11 @@ namespace duckdb
         auto length = entry_helper["LENG"].GetValue<unsigned int>();
         auto decimals = entry_helper["DECIMALS"].GetValue<unsigned int>();
 
-        return RfcType::FromTypeName(type_name, length, decimals);
+        auto type = RfcType::FromTypeName(type_name, length, decimals);
+        if (!entry_helper["CONVEXIT"].ToString().empty()) {
+            type.SetConversionExit();
+        }
+        return type;
     }
 
     RfcRowWindowScheduler::RfcRowWindowScheduler(idx_t window_size_p, idx_t batch_size_p, idx_t max_rows_p,

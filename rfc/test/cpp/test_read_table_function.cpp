@@ -1,3 +1,4 @@
+#include <limits>
 #include "catch.hpp"
 #include "duckdb.hpp"
 #include "duckdb_compat.hpp"
@@ -817,12 +818,46 @@ TEST_CASE("the types DATA cuts make a scan take the second output", "[erpl_rfc][
 	REQUIRE(cut("INT2", 2));
 	REQUIRE(cut("INT4", 4));
 	REQUIRE(cut("INT8", 8));
+	// FLTP: DATA holds nine digits of a double, without an error.
+	REQUIRE(cut("FLTP", 16));
 	REQUIRE_FALSE(cut("CHAR", 10));
 	REQUIRE_FALSE(cut("INT1", 1));
 	REQUIRE_FALSE(cut("DATS", 8));
 	REQUIRE_FALSE(cut("DATN", 8));
 	REQUIRE_FALSE(cut("DEC", 15));
 	REQUIRE_FALSE(cut("UTCL", 27));
+}
+
+TEST_CASE("an FLTP from the second output is read in every decimal notation", "[erpl_rfc][read_table_func]") {
+	auto type = RfcType::FromTypeName("FLTP", 16, 0);
+	auto value = [&](const char *cell) {
+		return type.ConvertCsvValue(Value(RfcExtendedOutput::CellText(type, cell))).GetValue<double>();
+	};
+	// ET_DATA is written with the SAP user's decimal sign: ',' for the notations
+	// 1.234.567,89 and 1 234 567,89, '.' for 1,234,567.89. One digit stands before it,
+	// so there is never a thousands separator.
+	REQUIRE(value(" 1,4285714285714285E-01") == 1.0 / 7.0);
+	REQUIRE(value(" 1.4285714285714285E-01") == 1.0 / 7.0);
+	REQUIRE(value("-1,7976931348623157E+308") == -std::numeric_limits<double>::max());
+	REQUIRE(value(" 2,2250738585072014E-308") == std::numeric_limits<double>::min());
+	REQUIRE(value(" 0,0000000000000000E+00") == 0.0);
+}
+
+TEST_CASE("a number with a conversion exit is not taken from the second output", "[erpl_rfc][read_table_func]") {
+	// The server writes these types into ET_DATA with the exit of the column's domain:
+	// with SDURA 361 arrives as '6:01'.
+	for (auto name : {"INT1", "INT2", "INT4", "INT8", "FLTP"}) {
+		auto type = RfcType::FromTypeName(name, 10, 0);
+		REQUIRE(RfcExtendedOutput::Carries(type));
+		type.SetConversionExit();
+		REQUIRE_FALSE(RfcExtendedOutput::Carries(type));
+	}
+	// Characters and packed numbers are written without it.
+	for (auto name : {"CHAR", "NUMC", "DEC", "DATS"}) {
+		auto type = RfcType::FromTypeName(name, 10, 0);
+		type.SetConversionExit();
+		REQUIRE(RfcExtendedOutput::Carries(type));
+	}
 }
 
 TEST_CASE("RfcExtendedOutput orders negative keys as SAP does", "[erpl_rfc][read_table_func]") {

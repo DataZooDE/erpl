@@ -198,8 +198,9 @@ namespace duckdb
         data_carries &= width <= RfcReadRowAlignment::MAX_DATA_WIDTH;
         if (!data_carries && !extended_carries) {
             why_not = RfcExtendedOutput::IsAvailable(*desc)
-                          ? "a DECFLOAT or UTCLONG column cannot be read in one call with a STRING or RAW column or "
-                            "with more than 512 characters. Leave out one or the other"
+                          ? "a DECFLOAT or UTCLONG column, or an integer or FLTP column with a conversion exit, cannot "
+                            "be read in one call with a STRING or RAW column or with more than 512 characters. Leave "
+                            "out one or the other"
                           : "with more than 512 characters, a STRING or a RAW column a row can only be read in one call "
                             "after SAP Note 2246160 is applied. Read fewer columns";
             return nullptr;

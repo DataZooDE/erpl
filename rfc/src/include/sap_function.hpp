@@ -85,6 +85,7 @@ bool GetRfcStrictTypeCheck();
             RFC_TYPE_DESC_HANDLE _handle;
             unsigned int _length;
             unsigned int _decimals;
+            bool _conversion_exit = false;
             std::vector<RfcFieldDesc> _field_infos;
 
             child_list_t<LogicalType> CreateDuckDbTypesForRfcStruct();
@@ -102,6 +103,10 @@ bool GetRfcStrictTypeCheck();
         public:
             bool IsStringType() const;
             RFCTYPE GetTypeId() const { return _rfc_type; }
+            // Whether the column's domain has a conversion exit (SDURA, FLTPD, ...).
+            // Known for table columns, from DFIES.
+            void SetConversionExit() { _conversion_exit = true; }
+            bool HasConversionExit() const { return _conversion_exit; }
             // The row type of a TABLES parameter -- public so a caller that defers the
             // conversion can still declare the right (empty) LIST type for it.
             LogicalType CreateDuckDbTypeForRfcTable();
