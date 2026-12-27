@@ -107,3 +107,19 @@ C
 X
 
 endloop
+
+# A path to a table whose lines are a plain type, without fields, is one column named
+# after the parameter. It crashed the process.
+query I
+select count(*) > 10 from (
+    select NEW_SOURCE from sap_rfc_invoke('RPY_FUNCTIONMODULE_READ_NEW',
+        {'FUNCTIONNAME': 'RFC_PING'}, path='/NEW_SOURCE'));
+----
+true
+
+query I
+select count(*) > 0 from sap_rfc_invoke('RPY_FUNCTIONMODULE_READ_NEW',
+    {'FUNCTIONNAME': 'RFC_PING'}, path='/NEW_SOURCE')
+where NEW_SOURCE ilike '%function rfc_ping%';
+----
+true

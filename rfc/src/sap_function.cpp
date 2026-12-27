@@ -2089,7 +2089,12 @@ RfcFieldDesc::RfcFieldDesc(const RFC_FIELD_DESC& sap_desc) : _desc_handle(sap_de
             field_infos = field_type->GetFieldInfos();
         }
 
-        return std::make_pair(ExtractResultNames(field_infos), ExtractResultTypes(field_infos));
+        auto names = ExtractResultNames(field_infos);
+        // The one line type of a table without fields has no name of its own.
+        if (names.size() == 1 && names[0].empty()) {
+            names[0] = tokens.back();
+        }
+        return std::make_pair(names, ExtractResultTypes(field_infos));
     }
 
     std::vector<std::string> RfcResultSet::ExtractResultNames(std::vector<RfcFunctionParameterDesc> &param_infos) 
@@ -2217,16 +2222,25 @@ RfcFieldDesc::RfcFieldDesc(const RFC_FIELD_DESC& sap_desc) : _desc_handle(sap_de
 
     std::vector<Value> RfcResultSet::ConvertValuesFromList(Value &container_value, std::vector<std::string> tokens) 
     {
-        auto token_it = tokens.begin();
-        auto rows = ListValue::GetChildren(container_value);
-        auto row_type = ListType::GetChildType(container_value.type());
+        auto ret = PivotTable(container_value, tokens);
+        _total_rows = ListValue::GetChildren(container_value).size();
+        return ret;
+    }
+
+    std::vector<Value> RfcResultSet::PivotTable(const Value &table, const std::vector<std::string> &tokens)
+    {
+        auto rows = ListValue::GetChildren(table);
+        auto row_type = ListType::GetChildType(table.type());
         if (row_type.id() != LogicalTypeId::STRUCT) {
-            throw std::runtime_error(StringUtil::Format("Field '%s' is not a container type", *token_it));
+            if (!tokens.empty()) {
+                throw std::runtime_error(StringUtil::Format("Field '%s' is not a container type", tokens.front()));
+            }
+            return {Value::LIST(row_type, rows)};
         }
 
         auto column_count = StructType::GetChildCount(row_type);
         vector<vector<Value>> pivot(column_count);
-        for (Value &row : rows) {
+        for (auto &row : rows) {
             auto column_values = StructValue::GetChildren(row);
             for (std::size_t i = 0; i < column_count; i++) {
                 pivot[i].push_back(column_values[i]);
@@ -2236,12 +2250,8 @@ RfcFieldDesc::RfcFieldDesc(const RFC_FIELD_DESC& sap_desc) : _desc_handle(sap_de
         std::vector<Value> ret;
         for (std::size_t i = 0; i < column_count; i++) {
             auto column_type = StructType::GetChildType(row_type, i);
-            auto column_values = pivot[i];
-            auto column_list = Value::LIST(column_type, column_values);
-            ret.push_back(column_list);
+            ret.push_back(Value::LIST(column_type, pivot[i]));
         }
-
-        _total_rows = rows.size();
         return ret;
     }
 

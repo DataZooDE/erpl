@@ -3,6 +3,7 @@
 #include "duckdb.hpp"
 
 #include "duckdb_argument_helper.hpp"
+#include "sap_function.hpp"
 
 using namespace duckdb;
 using namespace std;
@@ -132,4 +133,16 @@ TEST_CASE("Test can remove from a list by index")
     auto new_list = ValueHelper::RemoveFromList(curr_list, 0);
     REQUIRE(ListValue::GetChildren(new_list).size() == ListValue::GetChildren(curr_list).size() - 1);
     REQUIRE(ValueHelper(new_list)["/0/x"].GetValue<int>() == 2);
+}
+TEST_CASE("a table whose lines have no fields is one column of a result path", "[value_helper]")
+{
+	// RPY_FUNCTIONMODULE_READ_NEW's NEW_SOURCE: it crashed the process.
+	auto lines = Value::LIST(LogicalType::VARCHAR, {Value("FUNCTION z."), Value("ENDFUNCTION.")});
+	auto columns = RfcResultSet::PivotTable(lines, {});
+	REQUIRE(columns.size() == 1);
+	REQUIRE(ListValue::GetChildren(columns[0]).size() == 2);
+	REQUIRE(ListValue::GetChildren(columns[0])[1].ToString() == "ENDFUNCTION.");
+	REQUIRE(ListValue::GetChildren(RfcResultSet::PivotTable(Value::LIST(LogicalType::VARCHAR, std::vector<Value>()), {}).at(0))
+	            .empty());
+	REQUIRE_THROWS_WITH(RfcResultSet::PivotTable(lines, {"LINE"}), Catch::Matchers::Contains("not a container type"));
 }

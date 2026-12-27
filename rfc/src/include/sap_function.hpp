@@ -338,6 +338,10 @@ bool GetRfcStrictTypeCheck();
                 std::string function_name
             );
 
+            // The rows of a path-selected table as one list per column; a table whose
+            // lines have no fields is one column, and no path leads into it.
+            static std::vector<Value> PivotTable(const Value &table, const std::vector<std::string> &tokens);
+
         private:
             std::shared_ptr<RfcInvocation> _invocation;
             std::string _path;

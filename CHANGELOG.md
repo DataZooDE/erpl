@@ -51,6 +51,8 @@ LOAD erpl;
 
 ### Fixed
 
+- **[rfc]** **`sap_rfc_invoke` with a path to a table of plain lines no longer crashes.** For example
+  `path => '/NEW_SOURCE'` of `RPY_FUNCTIONMODULE_READ_NEW`. It returns one column named after the parameter.
 - **[trampoline]** **A second process that loads ERPL no longer crashes the first.** Every load wrote the
   bundled SAP libraries over the files on disk, which other processes had mapped; they died with SIGSEGV or
   SIGBUS, often only at exit. A file that is already right is now left alone, any other is replaced atomically.
