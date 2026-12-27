@@ -272,6 +272,12 @@ namespace duckdb
 		// exit (SDURA turns 361 into '6:01'). FLTP's decimal sign is the user's, with one
 		// digit before it.
 		static bool Carries(const RfcType &type);
+		// An integer or FLTP with a conversion exit: ET_DATA has what the exit makes of
+		// it, DATA what is stored. No other type is affected.
+		static bool ShowsConverted(const RfcType &type);
+		// Whether a key field of this type has the same text in DATA and in ET_DATA, so
+		// rows of the two can be matched.
+		static bool SpellsKeyAsData(const RfcType &type);
 		// Whether DATA can hand out a wrong or unreadable value for this type, so that a
 		// scan with such a column takes ET_DATA where it can.
 		static bool CutInData(const RfcType &type);
@@ -298,6 +304,8 @@ namespace duckdb
 		                  bool first_takes_rest = false);
 		// The error when it cannot be split.
 		static std::string SeparatorMessage(const std::string &table_name);
+		// The error for a reader that returns no ET_DATA although rows are in DATA.
+		static std::string IgnoredSwitchMessage(const std::string &table_name, const std::string &function_name);
 	};
 
 	// `extended`: this scan reads every column through RfcExtendedOutput.
@@ -348,8 +356,10 @@ namespace duckdb
 			// The key fields' summed width plus one delimiter each.
 			unsigned int GetAlignKeyWidth() const { return align_key_width; }
 			unsigned int GetColumnWidth(unsigned int column_idx) const { return column_widths[column_idx]; }
-			// Whether this execution reads all its columns through RfcExtendedOutput.
+			// Whether this execution reads its rows through RfcExtendedOutput.
 			bool ReadsExtended() const { return extended_rows; }
+			// The same for one column: one that ET_DATA would show converted stays on DATA.
+			bool ReadsExtended(idx_t column_idx) const { return extended_rows && !data_columns.count(column_idx); }
 			// Fails the scan if the active, key-aligned machines' last chunks do not
 			// carry the same keys in the same order.
 			void VerifyRowAlignment(std::vector<RfcReadColumnStateMachine> &machines);
@@ -449,6 +459,8 @@ namespace duckdb
 			bool align_rows = false;
 			// Per execution: the aligned rows need RfcExtendedOutput.
 			bool extended_rows = false;
+			// Per execution: the columns read from DATA next to ones from RfcExtendedOutput.
+			std::set<idx_t> data_columns;
 			// Columns whose DDIC type is CLNT.  RFC_READ_TABLE's OPTIONS parser rejects
 			// any clause naming the client field, so these are never pushed.
 			std::set<std::string> client_columns;

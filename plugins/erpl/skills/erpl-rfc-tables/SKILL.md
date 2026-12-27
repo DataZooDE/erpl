@@ -50,6 +50,10 @@ tracking; for recurring incremental loads see `erpl-choose-interface`.
     the query (the second output, SAP Note 2246160, has the whole number).
 11. **`FLTP` with only nine digits** comes from the same old output: the query also uses one of the columns named
     above, or the system lacks the note. Select the `FLTP` column without it.
+12. **"Has a conversion exit ... cannot be matched"**: an integer/`FLTP` column with an exit is only stored on the
+    old output. If it is a key field, or the key has a number or `RAW` field, it cannot be combined with `STRING`,
+    `RAW` or very wide columns: query those separately.
+13. **"No more than 127 bytes"**: `RFC_READ_TABLE` cannot read longer `RAW` columns. Leave them out.
 
 ## `sap_read_table(table_name [, …])`
 

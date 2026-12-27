@@ -355,7 +355,8 @@ namespace duckdb
                 throw InvalidInputException(
                     "sap_read_table('%s'): a number in the key does not fit into RFC_READ_TABLE's fixed-width "
                     "output, so its rows cannot be read in pages. Read the table without DECFLOAT and UTCLONG "
-                    "columns (SAP Note 2246160), or add a FILTER or MAX_ROWS that leaves fewer rows.",
+                    "columns and without integer or FLTP columns that have a conversion exit (SAP Note 2246160), "
+                    "or add a FILTER or MAX_ROWS that leaves fewer rows.",
                     SanitizeForErrorMessage(bind_data.table_name));
             }
             if (literal.empty()) {
@@ -458,6 +459,16 @@ namespace duckdb
         };
         check(RfcGetTable(handle, std2uc(result_name).get(), &table, &error_info), "reading the result");
         check(RfcGetRowCount(table, &row_count, &error_info), "counting the rows");
+        if (extended && row_count == 0) {
+            RFC_TABLE_HANDLE data = nullptr;
+            unsigned int data_rows = 0;
+            check(RfcGetTable(handle, std2uc("DATA").get(), &data, &error_info), "reading the result");
+            check(RfcGetRowCount(data, &data_rows, &error_info), "counting the rows");
+            if (data_rows > 0) {
+                throw InvalidInputException(RfcExtendedOutput::IgnoredSwitchMessage(
+                    bind_data.table_name, bind_data.GetReadTableFunctionName()));
+            }
+        }
         auto line_field = function->GetResultInfo(result_name).GetRfcType()->GetFieldInfos().at(0);
         auto line_type = line_field.GetRfcType();
         auto line_name = line_field.GetName();

@@ -1,0 +1,27 @@
+@AbapCatalog.sqlViewName: 'ZERPL_EXITSV'
+@AbapCatalog.compiler.compareFilter: true
+@AccessControl.authorizationCheck: #NOT_REQUIRED
+@EndUserText.label: 'erpl: conversion exits on every type'
+// Which of RFC_READ_TABLE's outputs applies a conversion exit, type by type
+// (sap_read_table_float.test). ET_DATA applies it to integers and FLTP only.
+define view ZERPL_EXITS as select from zerpl_types_bv {
+  key row_id,
+      rw,
+      cast(rw as dml_owner)                                     as x_owner,
+      cast(cast('202401' as abap.numc(6)) as /bi0/oicalmonth)   as n_peri6,
+      @Semantics.amount.currencyCode: 'WAERS'
+      cast(cast(cast(-5 as abap.int4) as abap.curr(23,2)) as wdr_test_curr_exit) as a_wdaf1,
+      @Semantics.quantity.unitOfMeasure: 'MEINS'
+      cast(cast(cast(-7 as abap.int4) as abap.quan(31,14)) as salv_test_convexit_qtyrn) as q_alvq1,
+      meins,
+      waers,
+      cast(cast('0000001234' as abap.char(10)) as kunnr)        as c_alpha,
+      cast(cast('000000000000000123' as abap.char(40)) as matnr) as c_matn1,
+      cast(cast('ST' as abap.unit(3)) as meins)                 as u_cunit,
+      cast(cast('E' as abap.lang) as spras)                     as l_isola,
+      cast(cast('0024' as abap.numc(4)) as gjahr)               as n_gjahr,
+      cast(cast(cast(-123 as abap.int4) as abap.dec(9,5)) as kursf)       as p_excrt,
+      cast(cast('20240131' as abap.dats) as gbdat)              as d_pdate,
+      cast(cast('134502' as abap.tims) as schedman_stime)       as t_timlo,
+      cast(cast(361 as abap.int4) as s_fltime)                  as i_sdura
+}

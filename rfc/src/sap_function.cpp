@@ -1099,6 +1099,13 @@ RfcFieldDesc::RfcFieldDesc(const RFC_FIELD_DESC& sap_desc) : _desc_handle(sap_de
                 // text, so decode it back into the bytes it stands for instead of
                 // storing the spelling (issue #109).
                 auto str_value = csv_value.GetValue<std::string>();
+                // CL_RFC_READ_TABLE writes a RAW field into 255 characters of ET_DATA: half
+                // a byte more than 127, and hex2blob would make NULL of it.
+                if (_rfc_type == RFCTYPE_BYTE && GetLength() > 127 && str_value.size() == 255) {
+                    throw InvalidInputException(
+                        "sap_read_table: a RAW column of %u bytes cannot be read, RFC_READ_TABLE returns no more "
+                        "than 127 bytes of it. Leave the column out.", GetLength());
+                }
                 return hex2blob(str_value);
             }
             case RFCTYPE_UTCLONG:
@@ -1150,7 +1157,8 @@ RfcFieldDesc::RfcFieldDesc(const RFC_FIELD_DESC& sap_desc) : _desc_handle(sap_de
                     throw InvalidInputException(
                         "SAP wrote '%s', the number does not fit into RFC_READ_TABLE's fixed-width output. erpl "
                         "reads it whole where it can use the second output (SAP Note 2246160): not next to a "
-                        "DECFLOAT or UTCLONG column, and for a view without a key only in whole rows.",
+                        "DECFLOAT or UTCLONG column or an integer or FLTP column with a conversion exit, and for "
+                        "a view without a key only in whole rows.",
                         normalized);
                 }
                 return Value(normalized).DefaultCastAs(target);

@@ -79,9 +79,14 @@ LOAD erpl;
 - **[rfc]** **`sap_read_table` returns `FLTP` with all its digits.** `RFC_READ_TABLE`'s fixed-width output rounds it
   to nine, without an error. Such scans now use the second output. Next to a `DECFLOAT` or `UTCLONG` column, or
   without the note, nine digits are still what arrives.
-- **[rfc]** Integer and `FLTP` columns with a conversion exit (`SPFLI-FLTIME`, `SDURA`) are read from the
-  fixed-width output, which holds the stored number; the second output holds it as the exit shows it. They have the
-  same limits as `DECFLOAT` above.
+- **[rfc]** **Integer and `FLTP` columns with a conversion exit return the stored number** next to a `STRING` or
+  `RAW` column: 361 minutes came back as 601 (`SDURA`, `6:01`). The second output holds such a number as the exit
+  shows it, so it is now read from the fixed-width output. Where the key cannot match the two outputs (the key has
+  the exit, or a number or `RAW` field), the query fails and names the column.
+- **[rfc]** **A `RAW` column of more than 127 bytes is an error.** It came back as NULL in every row:
+  `RFC_READ_TABLE` returns no more than 255 characters of its hex.
+- **[rfc]** **`FLTP` keys are in numeric order.** They were ordered as text, so `MAX_ROWS` or `ROWSKIPS` could
+  return other rows than SAP's first or next ones, and a full read came back out of order.
 - **[rfc]** **Negative integer and packed (`DEC`) numbers in a key are in numeric order.** `sap_read_table` put a batch into the order of the
   keys' text, so -1 came before -10: with `MAX_ROWS` or `ROWSKIPS` a table with negative keys could return other
   rows than SAP's first or next ones.

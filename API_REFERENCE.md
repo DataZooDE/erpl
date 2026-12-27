@@ -137,6 +137,10 @@ returns only the first half of its bytes": apply the note, use another reader fu
 column out. The other columns of such a table can be read; SAP's sort order then keeps rows with
 equal half keys together, and a key that really repeats is not noticed.
 
+**A `RAW` column of more than 127 bytes cannot be read.** The second output has 255 characters for a
+`RAW` value, which is 127 bytes and a half, and the fixed-width output has half of it. Such a read
+fails with "no more than 127 bytes"; leave the column out.
+
 **Integers and `FLTP` use the second output too.** The fixed-width output rounds `FLTP` to nine
 digits without saying so: 1/7 arrives as 0.1428571429. It also gives `INT2` 5, `INT4` 10 and `INT8`
 19 characters and puts the sign at the end, so a negative number with that many digits does not fit
@@ -145,10 +149,22 @@ digits without saying so: 1/7 arrives as 0.1428571429. It also gives `INT2` 5, `
 have. A scan that takes the second output for any reason reads all its columns there; a text value
 that holds the control character U+001F then cannot be read next to other columns of a row.
 
-Three kinds of column cannot be read from the second output: `DECFLOAT`, `UTCLONG`, and an integer
-or `FLTP` column whose domain has a conversion exit. The server writes the last as the exit shows
-it (with `SDURA` the number 361 is `6:01`), so ERPL reads the stored number from the fixed-width
-output. When a read involves one of these three, or the system lacks SAP Note 2246160:
+`DECFLOAT` and `UTCLONG` columns cannot be read from the second output. Nor can an integer or `FLTP`
+column whose domain has a conversion exit: the server writes it there as the exit shows it (with
+`SDURA` the number 361 is `6:01`). Other types arrive without their exit (`ALPHA`, `MATN1`, `CUNIT`,
+`ISOLA`, date and time exits). ERPL therefore reads the stored number of such a column from the
+fixed-width output, and the other columns of the query from the second one where they need it. That
+takes a key that both outputs write alike: `CHAR`, `NUMC`, `DATS` and `TIMS` fields only. The query
+fails, naming the column, if it also needs the second output for a `STRING` or `RAW` column (or more
+than 512 characters with the key) and
+
+- the column with the exit is a key field (selected or not), or
+- another key field is of a type that the two outputs write differently.
+
+The column with the exit itself has the limits of the fixed-width output: nine digits for `FLTP`, and
+no room for the sign of the longest negative integers.
+
+Next to a `DECFLOAT` or `UTCLONG` column, or on a system without SAP Note 2246160:
 
 - `FLTP` values have nine significant digits;
 - a negative integer that does not fit fails with "the number does not fit into RFC_READ_TABLE's
@@ -168,7 +184,7 @@ position, as before:
   are not padded to fixed offsets, and they have no `GET_SORTED`;
 - reads that include a `STRING`, `XSTRING` or `RAW` column, or one that together with the key has
   more than 512 characters, on a system without SAP Note 2246160 or next to a `DECFLOAT` or
-  `UTCLONG` column or an integer or `FLTP` column with a conversion exit.
+  `UTCLONG` column.
 
 A row-count mismatch between the column reads still fails the query in these cases too.
 
@@ -2583,7 +2599,8 @@ Notes:
   data, so it spells `RAW` / `LRAW` / `RAWSTRING` / `RSTR` columns out as hex text.
   Its `DATA` line has room for only half of a `RAW` value, so ERPL reads these
   columns from `ET_DATA`, which has all of it. ERPL decodes that back into the bytes it stands
-  for, so the BLOB holds the payload and `octet_length()` is the true byte count.
+  for, so the BLOB holds the payload and `octet_length()` is the true byte count. `ET_DATA` cuts a
+  `RAW` value of more than 127 bytes, so reading one is an error.
   An empty raw column arrives as the field delimiter and is reported as `NULL`.
   Before v2026.08.18 the hex text was stored verbatim, which doubled
   `octet_length()` and required a manual `unhex()`

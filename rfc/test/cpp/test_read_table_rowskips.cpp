@@ -10,6 +10,7 @@
 #include <mutex>
 #include <optional>
 #include <thread>
+#include <condition_variable>
 #include <vector>
 
 #include "sap_rfc.hpp"
@@ -41,6 +42,57 @@ struct RfcReadTableRowSkipsTestAccess {
 			bind.projected_to_rfc_column.push_back(i);
 		}
 		bind.align_rows = false;
+	}
+
+	// A table with these key fields and columns, read by a system that has ET_DATA.
+	using Fields = std::vector<std::pair<std::string, RfcType>>;
+	static void SetupTable(RfcReadTableBindData &bind, const Fields &keys, const Fields &columns) {
+		auto desc = std::make_shared<ReadTableFunctionDescriptor>();
+		desc->function_name = "RFC_READ_TABLE";
+		desc->result_path = "/DATA";
+		desc->supports_et_data_switch = true;
+		desc->settable_params = {"DELIMITER"};
+		bind.read_table_descriptor = desc;
+		bind.align_key_fields.clear();
+		bind.align_key_types.clear();
+		bind.align_key_width = 0;
+		for (auto &key : keys) {
+			bind.align_key_fields.push_back(key.first);
+			bind.align_key_types.push_back(key.second);
+			bind.align_key_width += 11;
+		}
+		bind.column_names.clear();
+		bind.column_types.clear();
+		bind.column_widths.clear();
+		for (auto &column : columns) {
+			bind.column_names.push_back(column.first);
+			bind.column_types.push_back(column.second);
+			bind.column_widths.push_back(10);
+		}
+		bind.column_state_machines = bind.CreateWindowStateMachines();
+	}
+
+	static void Select(RfcReadTableBindData &bind) {
+		duckdb::vector<column_t> ids;
+		for (idx_t i = 0; i < bind.column_names.size(); i++) {
+			ids.push_back(i);
+		}
+		bind.ActivateColumns(ids);
+	}
+
+	static unsigned int BatchSize(RfcReadTableBindData &bind, idx_t partitions) {
+		bind.partition_count = partitions;
+		bind.column_state_machines = bind.CreateWindowStateMachines();
+		for (idx_t i = 0; i < bind.column_state_machines.size(); i++) {
+			bind.column_state_machines[i].SetActive(i);
+		}
+		bind.ResolveEffectiveMaxBatchSize();
+		return bind.effective_max_batch_size;
+	}
+
+	static void ReadColumnByColumn(RfcReadTableBindData &bind) {
+		bind.column_state_machines = bind.CreateWindowStateMachines();
+		bind.SetWholeRows(false);
 	}
 
 	static void AlignByKey(RfcReadTableBindData &bind) {
@@ -689,23 +741,33 @@ TEST_CASE("RfcRowWindowScheduler supports start_rowskips with alignment, concurr
 
 namespace {
 
-std::atomic<int> g_calls_in_flight{0};
-std::atomic<int> g_calls_peak{0};
+std::mutex g_calls_lock;
+std::condition_variable g_call_arrived;
+int g_calls_in_flight = 0;
+int g_calls_peak = 0;
+int g_calls_expected = 0;
 
 // Stands for SAP: every column read asks for its connection first. It stays long
 // enough for every read that runs at the same time to arrive, then fails.
 std::shared_ptr<RfcConnection> CountingConnectionFactory(ClientContext &) {
+	std::unique_lock<std::mutex> lock(g_calls_lock);
 	auto now = ++g_calls_in_flight;
-	auto peak = g_calls_peak.load();
-	while (now > peak && !g_calls_peak.compare_exchange_weak(peak, now)) {
+	g_calls_peak = std::max(g_calls_peak, now);
+	g_call_arrived.notify_all();
+	// Stay until the reads that are expected at the same time are all here: however
+	// slow the machine, up to a timeout that only a test that fails runs into.
+	if (!g_call_arrived.wait_for(lock, std::chrono::seconds(20), [] { return g_calls_peak >= g_calls_expected; })) {
+		g_calls_expected = 0;
+		g_call_arrived.notify_all();
 	}
-	std::this_thread::sleep_for(std::chrono::milliseconds(300));
+	// And a moment longer, for one too many to show up.
+	g_call_arrived.wait_for(lock, std::chrono::milliseconds(200), [] { return g_calls_peak > g_calls_expected; });
 	--g_calls_in_flight;
 	throw InvalidInputException("no SAP here");
 }
 
 // The number of column reads of a 12-column scan that run at the same time.
-int PeakCalls(Connection &con, std::optional<unsigned int> threads = std::nullopt) {
+int PeakCalls(Connection &con, int expected, std::optional<unsigned int> threads = std::nullopt) {
 	RfcReadTableBindData bind("T", 0, 0, ReadTableFunctionOptions {}, &CountingConnectionFactory, *con.context);
 	if (threads) {
 		bind.SetThreads(*threads);
@@ -717,9 +779,13 @@ int PeakCalls(Connection &con, std::optional<unsigned int> threads = std::nullop
 	}
 	DataChunk chunk;
 	chunk.Initialize(Allocator::DefaultAllocator(), vector<LogicalType>(12, LogicalType::VARCHAR));
-	g_calls_peak = 0;
+	{
+		std::lock_guard<std::mutex> lock(g_calls_lock);
+		g_calls_peak = 0;
+		g_calls_expected = expected;
+	}
 	REQUIRE_THROWS(bind.Step(*con.context, chunk, machines));
-	return g_calls_peak.load();
+	return g_calls_peak;
 }
 
 void RunSql(Connection &con, const std::string &sql) {
@@ -737,26 +803,26 @@ TEST_CASE("a scan has at most 4 column reads in flight unless told otherwise", "
 	// More workers than columns: only erpl holds the reads back.
 	RunSql(con, "SET threads = 16");
 
-	REQUIRE(PeakCalls(con) == 4);
+	REQUIRE(PeakCalls(con, 4) == 4);
 	// THREADS of the query, which wins over the setting.
-	REQUIRE(PeakCalls(con, 6) == 6);
+	REQUIRE(PeakCalls(con, 6, 6) == 6);
 
 	RunSql(con, "SET erpl_rfc_max_threads = 2");
-	REQUIRE(PeakCalls(con) == 2);
-	REQUIRE(PeakCalls(con, 6) == 6);
+	REQUIRE(PeakCalls(con, 2) == 2);
+	REQUIRE(PeakCalls(con, 6, 6) == 6);
 
 	RunSql(con, "SET erpl_rfc_max_threads = 8");
-	REQUIRE(PeakCalls(con) == 8);
-	REQUIRE(PeakCalls(con, 3) == 3);
+	REQUIRE(PeakCalls(con, 8) == 8);
+	REQUIRE(PeakCalls(con, 3, 3) == 3);
 
 	// 0: one call per column.
 	RunSql(con, "SET erpl_rfc_max_threads = 0");
-	REQUIRE(PeakCalls(con) == 12);
+	REQUIRE(PeakCalls(con, 12) == 12);
 
 	RunSql(con, "RESET erpl_rfc_max_threads");
-	REQUIRE(PeakCalls(con) == 4);
+	REQUIRE(PeakCalls(con, 4) == 4);
 	// THREADS = 0 removes the limit for one query.
-	REQUIRE(PeakCalls(con, 0) == 12);
+	REQUIRE(PeakCalls(con, 12, 0) == 12);
 	Value shown;
 	REQUIRE(static_cast<bool>(con.context->TryGetCurrentSetting("erpl_rfc_max_threads", shown)));
 	REQUIRE(shown.GetValue<unsigned int>() == 4);
@@ -781,4 +847,83 @@ TEST_CASE("the limit holds for the workers of a partitioned scan", "[erpl_rfc][t
 	REQUIRE(workers(8, 0) == 8);
 	RunSql(con, "SET erpl_rfc_max_threads = 1");
 	REQUIRE(workers(8, std::nullopt) == 1);
+}
+
+TEST_CASE("a column with a conversion exit never turns row alignment off silently", "[erpl_rfc][read_table_func]") {
+	DuckDB db(nullptr);
+	db.LoadStaticExtension<ErplRfcExtension>();
+	Connection con(db);
+	RfcReadTableBindData bind("T", 0, 0, ReadTableFunctionOptions {}, &DefaultRfcConnectionFactory, *con.context);
+	using Access = RfcReadTableRowSkipsTestAccess;
+	auto text = RfcType::FromTypeName("CHAR", 10, 0);
+	auto raw = RfcType::FromTypeName("RAW", 16, 0);
+	auto number = RfcType::FromTypeName("INT4", 10, 0);
+	auto converted = number;
+	converted.SetConversionExit();
+
+	SECTION("a text key: the column with the exit comes from DATA, the RAW column from ET_DATA") {
+		Access::SetupTable(bind, {{"ID", text}}, {{"ID", text}, {"DURATION", converted}, {"HASH", raw}});
+		Access::Select(bind);
+		REQUIRE(bind.AlignsRows());
+		REQUIRE(bind.ReadsExtended(0));
+		REQUIRE_FALSE(bind.ReadsExtended(1));
+		REQUIRE(bind.ReadsExtended(2));
+		// The next execution of the same bound plan may read other columns.
+		Access::SetupTable(bind, {{"ID", text}}, {{"ID", text}, {"DURATION", number}, {"HASH", raw}});
+		Access::Select(bind);
+		REQUIRE(bind.ReadsExtended(1));
+	}
+	SECTION("a key with the exit is matched in DATA where DATA carries every column") {
+		Access::SetupTable(bind, {{"DURATION", converted}}, {{"DURATION", converted}, {"NAME", text}});
+		Access::Select(bind);
+		REQUIRE(bind.AlignsRows());
+		REQUIRE_FALSE(bind.ReadsExtended(1));
+	}
+	SECTION("a key with the exit and a column only ET_DATA carries: an error that names the key") {
+		Access::SetupTable(bind, {{"DURATION", converted}}, {{"HASH", raw}});
+		REQUIRE_THROWS_WITH(Access::Select(bind), Catch::Matchers::Contains("key column 'DURATION'") &&
+		                                              Catch::Matchers::Contains("conversion exit"));
+	}
+	SECTION("a key DATA spells differently: an error that names both columns") {
+		auto packed = RfcType::FromTypeName("DEC", 10, 0);
+		Access::SetupTable(bind, {{"AMOUNT", packed}}, {{"DURATION", converted}, {"HASH", raw}});
+		REQUIRE_THROWS_WITH(Access::Select(bind), Catch::Matchers::Contains("'DURATION'") &&
+		                                              Catch::Matchers::Contains("key column 'AMOUNT'"));
+	}
+}
+
+TEST_CASE("the fetch budget is shared by the workers that run", "[erpl_rfc][threads]") {
+	DuckDB db(nullptr);
+	db.LoadStaticExtension<ErplRfcExtension>();
+	Connection con(db);
+	RfcReadTableBindData bind("T", 0, 0, ReadTableFunctionOptions {}, &DefaultRfcConnectionFactory, *con.context);
+	RfcReadTableRowSkipsTestAccess::SetupColumns(bind, 16);
+	bind.SetThreads(4);
+	// 16 partitions, 4 workers: each has the batch 4 partitions would have.
+	REQUIRE(RfcReadTableRowSkipsTestAccess::BatchSize(bind, 16) ==
+	        RfcReadTableRowSkipsTestAccess::BatchSize(bind, 4));
+}
+
+TEST_CASE("a partitioned scan starts no more workers than calls may be in flight", "[erpl_rfc][threads]") {
+	DuckDB db(nullptr);
+	db.LoadStaticExtension<ErplRfcExtension>();
+	Connection con(db);
+	auto function = CreateRfcReadTableScanFunction();
+	auto workers = [&](unsigned int partitions) {
+		RfcReadTableBindData bind("T", 0, 0, ReadTableFunctionOptions {}, &DefaultRfcConnectionFactory, *con.context);
+		RfcReadTableRowSkipsTestAccess::SetupColumns(bind, 1);
+		RfcReadTableRowSkipsTestAccess::ReadColumnByColumn(bind);
+		bind.SetPartitionCount(partitions);
+		duckdb::vector<column_t> column_ids {0};
+		duckdb::vector<idx_t> projection_ids;
+		TableFunctionInitInput input(&bind, column_ids, projection_ids, nullptr);
+		idx_t result = 0;
+		con.context->RunFunctionInTransaction(
+		    [&] { result = function.init_global(*con.context, input)->MaxThreads(); });
+		return result;
+	};
+	REQUIRE(workers(8) == 4);
+	REQUIRE(workers(2) == 2);
+	RunSql(con, "SET erpl_rfc_max_threads = 1");
+	REQUIRE(workers(8) == 1);
 }

@@ -5,12 +5,17 @@
 #              RFC_READ_TABLE's fixed-width output rounds FLTP to nine digits, so a scan
 #              with such a column reads the second output, ET_DATA. There the server
 #              writes FLTP and integers with the column's conversion exit: 361 with
-#              SDURA arrives as '6:01'. Such a column stays on the fixed-width output.
+#              SDURA arrives as '6:01'. Such a column stays on the fixed-width output;
+#              the other columns of the same scan can still come from the second one,
+#              matched by a key that both outputs spell alike.
 #
 #              ZERPL_FLDUPV ($TMP, scripts/sap/provision.d/26-types-boundary.sh) shows
 #              the seven rows of ZERPL_TYPES_BV under GRP, the first letter of ROW_ID,
 #              so its key repeats ('N': NEG, NONBMP). SEVENTH is 1/7, NEG_FRAC -2/3,
 #              FLIGHT_TIME an INT4 with exit SDURA, DAY_NUMBER an FLTP with exit FLTPD.
+#              ZERPL_EXITSV has a column with a conversion exit for each type, next to
+#              RAW(16); ZERPL_FKEYV is keyed by an FLTP (-20, -3, -0.1, 0, 0.1, 2, 10);
+#              ZERPL_XKEYV is keyed by an INT4 with exit SDURA.
 # group: [rfc]
 
 require erpl_rfc
@@ -120,3 +125,86 @@ WHERE trim(ROW_ID) IN ('MAX', 'NEG') ORDER BY 1;
 ----
 MAX	1.79769313e+308	false
 NEG	-1.79769313e+308	true
+
+# --- a conversion exit changes integers and FLTP only, on every type ----------------
+# Without RW the scan reads the fixed-width output, with it the second one.
+
+query TITTTTTTRRRTT
+SELECT trim(ROW_ID), I_SDURA, C_ALPHA, C_MATN1, U_CUNIT, L_ISOLA, N_GJAHR, N_PERI6, P_EXCRT, A_WDAF1, Q_ALVQ1::DECIMAL(20,2), D_PDATE, T_TIMLO
+FROM sap_read_table('ZERPL_EXITSV', COLUMNS = ['ROW_ID','I_SDURA','C_ALPHA','C_MATN1','U_CUNIT','L_ISOLA','N_GJAHR','N_PERI6','P_EXCRT','A_WDAF1','Q_ALVQ1','D_PDATE','T_TIMLO'], THREADS = 4)
+WHERE trim(ROW_ID) = 'MAX';
+----
+MAX	361	0000001234	000000000000000123	ST	E	0024	202401	-123.00000	-5.00	-7.00	2024-01-31	13:45:02
+
+query TITTTTTTRRRTTII
+SELECT trim(ROW_ID), I_SDURA, C_ALPHA, C_MATN1, U_CUNIT, L_ISOLA, N_GJAHR, N_PERI6, P_EXCRT, A_WDAF1, Q_ALVQ1::DECIMAL(20,2), D_PDATE, T_TIMLO, octet_length(RW), octet_length(X_OWNER)
+FROM sap_read_table('ZERPL_EXITSV', COLUMNS = ['ROW_ID','I_SDURA','C_ALPHA','C_MATN1','U_CUNIT','L_ISOLA','N_GJAHR','N_PERI6','P_EXCRT','A_WDAF1','Q_ALVQ1','D_PDATE','T_TIMLO','RW','X_OWNER'], THREADS = 4)
+WHERE trim(ROW_ID) = 'MAX';
+----
+MAX	361	0000001234	000000000000000123	ST	E	0024	202401	-123.00000	-5.00	-7.00	2024-01-31	13:45:02	16	16
+
+# whole rows take one output for everything: possible without the INT4 only
+query TTTTT
+SELECT trim(ROW_ID), U_CUNIT, P_EXCRT, D_PDATE, octet_length(RW)
+FROM sap_read_table('ZERPL_EXITSV', COLUMNS = ['ROW_ID','U_CUNIT','P_EXCRT','D_PDATE','RW'], THREADS = 4, WHOLE_ROWS = true)
+WHERE trim(ROW_ID) = 'MAX';
+----
+MAX	ST	-123.00000	2024-01-31	16
+
+statement error
+SELECT I_SDURA, RW FROM sap_read_table('ZERPL_EXITSV', COLUMNS = ['I_SDURA','RW'], THREADS = 4, WHOLE_ROWS = true);
+----
+conversion exit
+
+# --- a key with a conversion exit --------------------------------------------------
+
+query I
+SELECT DISTINCT FLIGHT_TIME FROM sap_read_table('ZERPL_XKEYV', COLUMNS = ['FLIGHT_TIME','ROW_ID'], THREADS = 4);
+----
+361
+
+statement error
+SELECT ROW_ID, RW FROM sap_read_table('ZERPL_XKEYV', COLUMNS = ['ROW_ID','RW'], THREADS = 4);
+----
+key column 'FLIGHT_TIME' has a conversion exit
+
+# --- an FLTP key is in the order of its numbers ------------------------------------
+
+query RT
+SELECT NUM, trim(ROW_ID) FROM sap_read_table('ZERPL_FKEYV', COLUMNS = ['NUM','ROW_ID'], THREADS = 4);
+----
+-20.0	NEG
+-3.0	NONBMP
+-0.1	BMP10
+0.0	ZERO
+0.1	SMALL
+2.0	JPY
+10.0	MAX
+
+query RT
+SELECT NUM, trim(ROW_ID) FROM sap_read_table('ZERPL_FKEYV', COLUMNS = ['NUM','ROW_ID'], THREADS = 4, MAX_ROWS = 2);
+----
+-20.0	NEG
+-3.0	NONBMP
+
+query RT
+SELECT NUM, trim(ROW_ID) FROM sap_read_table('ZERPL_FKEYV', COLUMNS = ['NUM','ROW_ID'], THREADS = 4, ROWSKIPS = 4, MAX_ROWS = 2);
+----
+0.1	SMALL
+2.0	JPY
+
+# the same from the second output
+query RTI
+SELECT NUM, trim(ROW_ID), octet_length(RW) FROM sap_read_table('ZERPL_FKEYV', COLUMNS = ['NUM','ROW_ID','RW'], THREADS = 4, MAX_ROWS = 2);
+----
+-20.0	NEG	16
+-3.0	NONBMP	16
+
+# --- RAW of more than 127 bytes: neither output holds it ----------------------------
+# The second output has 255 characters for it. CATX is the ABAP cross-reference of
+# search helps; RAW1 is RAW(250).
+
+statement error
+SELECT RAW1 FROM sap_read_table('CATX', COLUMNS = ['RAW1'], THREADS = 1, MAX_ROWS = 10);
+----
+127 bytes

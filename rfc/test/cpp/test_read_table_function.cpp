@@ -852,12 +852,51 @@ TEST_CASE("a number with a conversion exit is not taken from the second output",
 		type.SetConversionExit();
 		REQUIRE_FALSE(RfcExtendedOutput::Carries(type));
 	}
-	// Characters and packed numbers are written without it.
-	for (auto name : {"CHAR", "NUMC", "DEC", "DATS"}) {
+	// Characters, packed numbers, dates, times and bytes are written without it
+	// (CL_RFC_READ_TABLE->CONVERT_LINES; sap_read_table_float.test on a system).
+	for (auto name : {"CHAR", "NUMC", "DEC", "CURR", "QUAN", "UNIT", "LANG", "DATS", "TIMS", "RAW"}) {
 		auto type = RfcType::FromTypeName(name, 10, 0);
 		type.SetConversionExit();
 		REQUIRE(RfcExtendedOutput::Carries(type));
 	}
+}
+
+TEST_CASE("an FLTP key is ordered by its number", "[erpl_rfc][read_table_func]") {
+	auto type = RfcType::FromTypeName("FLTP", 16, 16);
+	// Ascending, as ET_DATA writes them with a decimal comma and DATA with a point.
+	std::vector<std::vector<std::string>> spellings = {
+	    {"-2,0000000000000000E+01", "-3,0000000000000000E+00", "-1,0000000000000001E-01", " 0,0000000000000000E+00",
+	     " 1,0000000000000001E-01", " 2,0000000000000000E+00", " 1,0000000000000000E+01"},
+	    {"-2.000000000E+01", "-3.000000000E+00", "-1.000000000E-01", " 0.000000000E+00", " 1.000000000E-01",
+	     " 2.000000000E+00", " 1.000000000E+01"}};
+	for (auto &cells : spellings) {
+		for (idx_t i = 1; i < cells.size(); i++) {
+			INFO(cells[i - 1] << " before " << cells[i]);
+			REQUIRE(RfcExtendedOutput::KeyText(type, cells[i - 1]) < RfcExtendedOutput::KeyText(type, cells[i]));
+			REQUIRE(RfcExtendedOutput::SortText(type, cells[i - 1]) < RfcExtendedOutput::SortText(type, cells[i]));
+		}
+		for (auto &cell : cells) {
+			// A scan that goes on reads the key KeyText made of the row before.
+			REQUIRE(RfcExtendedOutput::SortText(type, RfcExtendedOutput::KeyText(type, cell)) ==
+			        RfcExtendedOutput::SortText(type, cell));
+		}
+	}
+	REQUIRE(RfcExtendedOutput::KeyText(type, "-0,0000000000000000E+00") ==
+	        RfcExtendedOutput::KeyText(type, " 0,0000000000000000E+00"));
+	// A person reads the number, not how it is ordered.
+	auto key = RfcExtendedOutput::KeyText(type, " 2,5000000000000000E+00") + "\x1f";
+	auto message = RfcReadRowAlignment::DuplicateKeyMessage("T", key);
+	INFO(message);
+	REQUIRE(message.find("('2.5000000000000000E+00')") != std::string::npos);
+}
+
+TEST_CASE("a RAW value ET_DATA cut is refused, not read as NULL", "[erpl_rfc][read_table_func]") {
+	// CL_RFC_READ_TABLE writes a RAW field into 255 characters: at most 127 bytes.
+	auto raw = RfcType::FromTypeName("RAW", 255, 0);
+	REQUIRE_THROWS_WITH(raw.ConvertCsvValue(Value(std::string(255, 'F'))),
+	                    Catch::Matchers::Contains("127 bytes"));
+	REQUIRE_NOTHROW(raw.ConvertCsvValue(Value(std::string(510, 'F'))));
+	REQUIRE_NOTHROW(RfcType::FromTypeName("RAW", 127, 0).ConvertCsvValue(Value(std::string(254, 'F'))));
 }
 
 TEST_CASE("RfcExtendedOutput orders negative keys as SAP does", "[erpl_rfc][read_table_func]") {
