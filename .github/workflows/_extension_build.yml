@@ -356,24 +356,17 @@ jobs:
           AWS_DEFAULT_REGION=$AWS_DEFAULT_REGION
           EOF
 
-      - name: Generate timestamp for Ccache entry
-        shell: cmake -P {0}
-        id: ccache_timestamp
-        run: |
-          string(TIMESTAMP current_date "%Y-%m-%d-%H;%M;%S" UTC)
-          message("::set-output name=timestamp::${current_date}")
-
       - name: Create Ccache directory
         run: |
-          mkdir ccache_dir
+          mkdir -p ccache_dir
 
       - name: Load Ccache
         uses: actions/cache@v4
         with:
           path: ./ccache_dir
-          key: ccache-extension-distribution-${{ matrix.duckdb_arch }}-${{ inputs.duckdb_version }}-${{ steps.ccache_timestamp.outputs.timestamp }}
+          key: ccache-extension-distribution-${{ matrix.duckdb_arch }}-${{ inputs.duckdb_version }}-${{ hashFiles('rfc/src/**', 'ape/src/**', 'bics/src/**', 'odp/src/**', 'CMakeLists.txt', 'extension_config.cmake') }}
           restore-keys: |
-            ccache-extension-distribution-${{ matrix.duckdb_arch }}-${{ inputs.duckdb_version }}  
+            ccache-extension-distribution-${{ matrix.duckdb_arch }}-${{ inputs.duckdb_version }}-
 
       - name: Run configure (inside Docker)
         shell: bash
