@@ -115,17 +115,13 @@ run_one() {
 	"$UNITTEST" --test-dir . "$path" > "$log" 2>&1
 	rc=$?
 
-	# The SAP SDK aborts inside its own static destructor at process exit ("pure virtual
-	# method called", erpl#112) on roughly 10% of runs, after every assertion has already
-	# passed. Third-party teardown, not a test result. Matched on both the pass marker and
-	# the SDK signature so any other abort -- including one that loses assertions -- still
-	# fails. The proto backend has no SDK static destructor, so there this tolerance does
-	# not apply and an abort is a real failure.
+	# The SAP SDK used to abort inside its own static destructor at process exit ("pure virtual
+	# method called", erpl#112). Report it as a diagnostic note, but NEVER mask a non-zero exit
+	# code as a pass: every aborted process exit counts as a failure so regressions cannot hide.
 	if [[ $rc -ne 0 && "$backend" == "nwrfc" ]] \
 		&& grep -q "All tests passed" "$log" && grep -q "pure virtual method called" "$log"; then
-		echo "  WARN: assertions passed, SAP SDK aborted at exit (erpl#112)"
+		echo "  NOTE: assertions passed, SAP SDK aborted at exit (erpl#112) -- NOT masking failure"
 		sdk_aborts=$((sdk_aborts + 1))
-		rc=0
 	fi
 
 	if [[ -n "${known_failure[$name]:-}" ]]; then
@@ -171,7 +167,7 @@ echo "    passed:            $passed"
 echo "    failed:            $failed"
 echo "    known gaps:        $known_gaps"
 echo "    unexpected passes: $unexpected_passes"
-[[ $sdk_aborts -gt 0 ]] && echo "    SDK exit aborts:   $sdk_aborts (erpl#112, assertions had passed)"
+[[ $sdk_aborts -gt 0 ]] && echo "    SDK exit aborts:   $sdk_aborts (erpl#112, counted as failures)"
 echo "    ran $outcomes of $attempted test files"
 
 # A test that errored inside this script (not inside unittest) leaves no outcome; never let
